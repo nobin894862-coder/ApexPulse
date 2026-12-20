@@ -1,0 +1,616 @@
+package com.example.ui
+
+import android.app.Application
+import android.graphics.Bitmap
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.local.ApexDatabase
+import com.example.data.local.CalibrationSampleStore
+import com.example.data.local.FilterAuditLogEntity
+import com.example.data.local.OcrErrorLogEntity
+import com.example.data.local.TradeResultEntity
+import com.example.data.prefs.ApexPreferencesRepository
+import com.example.data.repository.ApexDataRepository
+import com.example.domain.CropZone
+import com.example.domain.LiveScannerState
+import com.example.domain.NormalizedRect
+import com.example.domain.ScannerSettings
+import com.example.domain.TradeMode
+import com.example.domain.WorkflowStage
+import com.example.engine.CandleAnalyzer
+import com.example.engine.CandleMetrics
+import com.example.engine.MarketStats
+import com.example.engine.MlKitOcrEngine
+import com.example.engine.PriceParseResult
+import com.example.engine.PriceSanityParser
+import com.example.engine.SplitComparison
+import com.example.alerts.ApexAlertDispatcher
+import com.example.engine.StatsCalculator
+import com.example.execution.backtest.BacktestRunner
+import com.example.execution.guard.ExecutionGuard
+import com.example.execution.model.BacktestConfig
+import com.example.execution.model.BacktestMetrics
+import com.example.execution.risk.RiskManager
+import com.example.service.ScannerSessionHub
+import com.example.storage.backup.BackupManager
+import com.example.storage.backup.BackupVerifyResult
+import com.example.storage.recovery.RecoverySnapshot
+import com.example.storage.recovery.StateRecoveryCoordinator
+import com.example.strategy.model.Timeframe
+import java.io.File
+import java.math.BigDecimal
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+data class MarketLabUiState(
+    val isOtc: Boolean = true,
+    val tradesDesc: List<TradeResultEntity> = emptyList(),
+    val hypotheticalWaitDesc: List<TradeResultEntity> = emptyList(),
+    val stats: MarketStats = StatsCalculator.calculate(emptyList()),
+    val split: SplitComparison = StatsCalculator.chronologicalSplit(emptyList())
+)
+
+data class CalibrationOcrPreview(
+    val isLandscape: Boolean,
+    val pairRaw: String,
+    val pairParsed: String?,
+    val isOtc: Boolean?,
+    val payoutRaw: String,
+    val payoutParsed: Int?,
+    val timerRaw: String,
+    val timerSeconds: Int?,
+    val priceRaw: String,
+    val priceResult: PriceParseResult,
+    val candle: CandleMetrics,
+    val latencyMs: Long
+)
+
+class ApexViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val prefsRepo = ApexPreferencesRepository(application)
+    private val dataRepo = ApexDataRepository(ApexDatabase.getInstance(application))
+    private val sampleStore = CalibrationSampleStore(application)
+    private val calibrationOcrEngine = MlKitOcrEngine()
+    private val alertDispatcher = ApexAlertDispatcher(application)
+    private val backupManager = BackupManager(File(application.filesDir, "backups"))
+    private val recoveryCoordinator = StateRecoveryCoordinator(
+        checkpointDao = dataRepo.botCheckpointDao,
+        tradeJournalDao = dataRepo.tradeJournalDao,
+        backupManager = backupManager
+    )
+    private val executionGuard = ExecutionGuard()
+
+    private val _recoverySnapshot = MutableStateFlow<RecoverySnapshot?>(null)
+    val recoverySnapshot: StateFlow<RecoverySnapshot?> = _recoverySnapshot.asStateFlow()
+
+    private val _backupStatusMessage = MutableStateFlow<String?>(null)
+    val backupStatusMessage: StateFlow<String?> = _backupStatusMessage.asStateFlow()
+
+    private val _isBackupBusy = MutableStateFlow(false)
+    val isBackupBusy: StateFlow<Boolean> = _isBackupBusy.asStateFlow()
+
+    val candleCount: StateFlow<Int> = dataRepo.candleCount.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = 0
+    )
+
+    val journalCount: StateFlow<Int> = dataRepo.journalCount.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = 0
+    )
+
+    private val _backtestConfig = MutableStateFlow(BacktestConfig())
+    val backtestConfig: StateFlow<BacktestConfig> = _backtestConfig.asStateFlow()
+
+    private val _backtestResult = MutableStateFlow<BacktestMetrics?>(null)
+    val backtestResult: StateFlow<BacktestMetrics?> = _backtestResult.asStateFlow()
+
+    private val _backtestClosedCandleCount = MutableStateFlow(0)
+    val backtestClosedCandleCount: StateFlow<Int> = _backtestClosedCandleCount.asStateFlow()
+
+    private val _isBacktestRunning = MutableStateFlow(false)
+    val isBacktestRunning: StateFlow<Boolean> = _isBacktestRunning.asStateFlow()
+
+    private val _backtestMessage = MutableStateFlow<String?>(null)
+    val backtestMessage: StateFlow<String?> = _backtestMessage.asStateFlow()
+
+    private val _portraitSampleBitmap = MutableStateFlow<Bitmap?>(null)
+    val portraitSampleBitmap: StateFlow<Bitmap?> = _portraitSampleBitmap.asStateFlow()
+
+    private val _landscapeSampleBitmap = MutableStateFlow<Bitmap?>(null)
+    val landscapeSampleBitmap: StateFlow<Bitmap?> = _landscapeSampleBitmap.asStateFlow()
+
+    private val _calibrationOcrPreview = MutableStateFlow<CalibrationOcrPreview?>(null)
+    val calibrationOcrPreview: StateFlow<CalibrationOcrPreview?> = _calibrationOcrPreview.asStateFlow()
+
+    private val _isCalibrationOcrRunning = MutableStateFlow(false)
+    val isCalibrationOcrRunning: StateFlow<Boolean> = _isCalibrationOcrRunning.asStateFlow()
+
+    private val _calibrationSampleError = MutableStateFlow<String?>(null)
+    val calibrationSampleError: StateFlow<String?> = _calibrationSampleError.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            _portraitSampleBitmap.value = sampleStore.loadSample(isLandscape = false)
+            _landscapeSampleBitmap.value = sampleStore.loadSample(isLandscape = true)
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            _recoverySnapshot.value = recoveryCoordinator.recover(
+                executionGuard = executionGuard,
+                maxDailyLossPct = settings.value.maxDailyLossPct
+            )
+        }
+    }
+
+    val liveState: StateFlow<LiveScannerState> = ScannerSessionHub.state
+
+    val settings: StateFlow<ScannerSettings> = prefsRepo.settings.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = ScannerSettings()
+    )
+
+    private val _selectedMarketIsOtc = MutableStateFlow(true)
+    val selectedMarketIsOtc: StateFlow<Boolean> = _selectedMarketIsOtc.asStateFlow()
+
+    val tickCount: StateFlow<Int> = dataRepo.tickCount.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = 0
+    )
+
+    val ocrErrorLogs: StateFlow<List<OcrErrorLogEntity>> = dataRepo.ocrErrorLogs.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList()
+    )
+
+    val filterAuditLogs: StateFlow<List<FilterAuditLogEntity>> = dataRepo.filterAuditLogs.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList()
+    )
+
+    val allTradesForExport: StateFlow<List<TradeResultEntity>> = dataRepo.allTrades.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList()
+    )
+
+    val marketLabState: StateFlow<MarketLabUiState> = combine(
+        _selectedMarketIsOtc,
+        dataRepo.observeMarketChronological(true),
+        dataRepo.observeMarketChronological(false),
+        dataRepo.observeHypotheticalWait(true),
+        dataRepo.observeHypotheticalWait(false)
+    ) { isOtc, otcAsc, realAsc, otcWait, realWait ->
+        val activeAsc = if (isOtc) otcAsc else realAsc
+        val activeWait = if (isOtc) otcWait else realWait
+        MarketLabUiState(
+            isOtc = isOtc,
+            tradesDesc = activeAsc.sortedByDescending { it.timestampMs },
+            hypotheticalWaitDesc = activeWait,
+            stats = StatsCalculator.calculate(activeAsc, settings.value.minPayoutPercent.toDouble()),
+            split = StatsCalculator.chronologicalSplit(activeAsc, settings.value.minPayoutPercent.toDouble())
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = MarketLabUiState()
+    )
+
+    val consecutiveLosses: StateFlow<Int> = dataRepo.allTrades.map { list ->
+        var streak = 0
+        for (item in list) {
+            if (item.isHypotheticalWait) continue
+            if (item.result == "PENDING" || item.result == "DRAW" || item.result == "VOID") continue
+            if (item.result == "LOSS") {
+                streak++
+            } else {
+                break
+            }
+        }
+        streak
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = 0
+    )
+
+    fun selectMarketTab(isOtc: Boolean) {
+        _selectedMarketIsOtc.value = isOtc
+    }
+
+    fun updateWorkflowStage(stage: WorkflowStage) {
+        viewModelScope.launch {
+            prefsRepo.updateWorkflowStage(stage)
+            ScannerSessionHub.update { it.copy(activeWorkflowStage = stage) }
+        }
+    }
+
+    fun updateTickRecorder(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsRepo.updateTickRecorder(enabled)
+            ScannerSessionHub.update { it.copy(tickRecorderEnabled = enabled) }
+        }
+    }
+
+    fun updateMinPayout(value: Int) {
+        viewModelScope.launch { prefsRepo.updateMinPayout(value) }
+    }
+
+    fun updateMaxConsecutiveLosses(value: Int) {
+        viewModelScope.launch { prefsRepo.updateMaxConsecutiveLosses(value) }
+    }
+
+    fun updateMaxLatencyMs(value: Long) {
+        viewModelScope.launch { prefsRepo.updateMaxLatencyMs(value) }
+    }
+
+    fun updateDefaultExpiry(seconds: Int) {
+        viewModelScope.launch { prefsRepo.updateDefaultExpiry(seconds) }
+    }
+
+    fun updateMinBodyRatio(ratio: Float) {
+        viewModelScope.launch { prefsRepo.updateMinBodyRatio(ratio) }
+    }
+
+    fun updateSrRejectionThreshold(ratio: Float) {
+        viewModelScope.launch { prefsRepo.updateSrRejectionThreshold(ratio) }
+    }
+
+    fun saveCrops(isLandscape: Boolean, crops: Map<CropZone, NormalizedRect>) {
+        viewModelScope.launch { prefsRepo.saveCrops(isLandscape, crops) }
+    }
+
+    fun resetCrops(isLandscape: Boolean) {
+        viewModelScope.launch { prefsRepo.resetCrops(isLandscape) }
+    }
+
+    fun updateNewsBlackout(active: Boolean) {
+        viewModelScope.launch { prefsRepo.updateNewsBlackout(active) }
+    }
+
+    fun updateUtcSessionHours(startHour: Int, endHour: Int) {
+        viewModelScope.launch { prefsRepo.updateUtcSessionHours(startHour, endHour) }
+    }
+
+    fun updateMaxSpreadBps(value: Double) {
+        viewModelScope.launch { prefsRepo.updateMaxSpreadBps(value) }
+    }
+
+    fun updateOptionalSpreadBps(value: Double?) {
+        viewModelScope.launch { prefsRepo.updateOptionalSpreadBps(value) }
+    }
+
+    fun updateAtrBounds(minRatio: Double, maxRatio: Double) {
+        viewModelScope.launch { prefsRepo.updateAtrBounds(minRatio, maxRatio) }
+    }
+
+    fun updateEnableEmaRsiFilter(enabled: Boolean) {
+        viewModelScope.launch { prefsRepo.updateEnableEmaRsiFilter(enabled) }
+    }
+
+    fun clearFilterAuditLogs() {
+        viewModelScope.launch { dataRepo.clearFilterAuditLogs() }
+    }
+
+    fun createAtomicBackup() {
+        if (_isBackupBusy.value) return
+        viewModelScope.launch(Dispatchers.IO) {
+            _isBackupBusy.value = true
+            try {
+                val checkpoint = dataRepo.getCheckpoint()
+                    ?: recoveryCoordinator.saveCheckpoint(
+                        mode = "PAPER",
+                        isKillSwitchActive = false,
+                        dailyRealizedPnl = BigDecimal.ZERO,
+                        lastSequenceId = 0L
+                    )
+                val journal = dataRepo.getAllJournalAsc()
+                val summary = backupManager.writeAtomicBackup(
+                    checkpoint = checkpoint,
+                    journal = journal
+                )
+                _recoverySnapshot.value = recoveryCoordinator.recover(
+                    executionGuard = executionGuard,
+                    maxDailyLossPct = settings.value.maxDailyLossPct
+                )
+                _backupStatusMessage.value =
+                    "অ্যাটমিক ব্যাকআপ সম্পন্ন (${summary.retainedCount}/7 সংরক্ষিত) • SHA-256: ${summary.envelope.sha256Checksum.take(12)}..."
+            } catch (e: Exception) {
+                _backupStatusMessage.value = "ব্যাকআপ তৈরি ব্যর্থ: ${e.message ?: "অজানা ত্রুটি"}"
+            } finally {
+                _isBackupBusy.value = false
+            }
+        }
+    }
+
+    fun verifyAndRestoreLatestBackup() {
+        if (_isBackupBusy.value) return
+        viewModelScope.launch(Dispatchers.IO) {
+            _isBackupBusy.value = true
+            try {
+                when (val result = backupManager.verifyLatestBackup()) {
+                    is BackupVerifyResult.Valid -> {
+                        val count = recoveryCoordinator.restoreFromBackupFile(result)
+                        _recoverySnapshot.value = recoveryCoordinator.recover(
+                            executionGuard = executionGuard,
+                            maxDailyLossPct = settings.value.maxDailyLossPct
+                        )
+                        _backupStatusMessage.value =
+                            "SHA-256 যাচাই সফল! $count টি জার্নাল ও চেকপয়েন্ট রিস্টোর হয়েছে।"
+                    }
+                    is BackupVerifyResult.Invalid -> {
+                        _backupStatusMessage.value = "ব্যাকআপ যাচাই ব্যর্থ: ${result.reason}"
+                    }
+                }
+            } finally {
+                _isBackupBusy.value = false
+            }
+        }
+    }
+
+    suspend fun buildBackupJsonExport(): String = withContext(Dispatchers.IO) {
+        val checkpoint = dataRepo.getCheckpoint()
+        val journal = dataRepo.getAllJournalAsc()
+        backupManager.serializeForExternalExport(checkpoint, journal)
+    }
+
+    fun updateAlertsConfig(
+        enabled: Boolean? = null,
+        onSignals: Boolean? = null,
+        onKillSwitch: Boolean? = null,
+        onFilterBlock: Boolean? = null
+    ) {
+        viewModelScope.launch {
+            prefsRepo.updateAlertsConfig(
+                enabled = enabled,
+                onSignals = onSignals,
+                onKillSwitch = onKillSwitch,
+                onFilterBlock = onFilterBlock
+            )
+        }
+    }
+
+    fun updateMaxDailyLossPct(pct: Double) {
+        val clamped = pct.coerceIn(0.01, 0.20)
+        _backtestConfig.value = _backtestConfig.value.copy(maxDailyLossPct = clamped)
+        viewModelScope.launch { prefsRepo.updateMaxDailyLossPct(clamped) }
+    }
+
+    fun sendTestAlert() {
+        alertDispatcher.sendTestAlert()
+    }
+
+    fun updateBacktestConfig(config: BacktestConfig) {
+        _backtestConfig.value = config
+    }
+
+    fun runBacktestOnRecordedTicks(timeframe: Timeframe = Timeframe.M1) {
+        if (_isBacktestRunning.value) return
+        viewModelScope.launch(Dispatchers.Default) {
+            _isBacktestRunning.value = true
+            _backtestMessage.value = null
+            try {
+                val ticks = dataRepo.getAllTicksAsc()
+                val cfg = _backtestConfig.value.copy(
+                    maxDailyLossPct = settings.value.maxDailyLossPct
+                )
+                val runner = BacktestRunner(cfg)
+                val closedCandles = runner.aggregateTicksToClosedCandles(ticks, timeframe)
+                _backtestClosedCandleCount.value = closedCandles.size
+
+                if (closedCandles.size < 6) {
+                    _backtestResult.value = null
+                    _backtestMessage.value =
+                        "পর্যাপ্ত ক্লোজড ক্যান্ডেল নেই (${closedCandles.size}/6, টিক: ${ticks.size})। " +
+                            "স্ক্যানার ট্যাবে Tick Recorder চালু করে বাস্তব Quotex টিক সংগ্রহ করুন — কোনো নকল ডেটা দেখানো হয় না।"
+                } else {
+                    val metrics = runner.run(closedCandles)
+                    _backtestResult.value = metrics
+                    _backtestMessage.value =
+                        "${closedCandles.size}টি ক্লোজড ক্যান্ডেলে (${timeframe.name}) ডিটারমিনিস্টিক ব্যাকটেস্ট সম্পন্ন হয়েছে।"
+                }
+            } catch (e: Exception) {
+                _backtestResult.value = null
+                _backtestMessage.value = "ব্যাকটেস্ট চালাতে সমস্যা হয়েছে: ${e.message ?: "অজানা ত্রুটি"}"
+            } finally {
+                _isBacktestRunning.value = false
+            }
+        }
+    }
+
+    fun calculatePreviewPositionSize(
+        equity: BigDecimal,
+        riskPerTradePct: Double,
+        entryPrice: BigDecimal,
+        stopLoss: BigDecimal
+    ): BigDecimal {
+        return RiskManager(settings.value.maxDailyLossPct).calculatePositionSize(
+            equity = equity,
+            riskPerTradePct = riskPerTradePct,
+            entryPrice = entryPrice,
+            stopLoss = stopLoss,
+            scale = 4
+        )
+    }
+
+    fun addManualPaperTrade(
+        pair: String,
+        isOtc: Boolean,
+        mode: TradeMode,
+        direction: String,
+        entryPrice: Double,
+        expiryPrice: Double?,
+        expirySeconds: Int,
+        payoutPercent: Int,
+        result: String,
+        latencyMs: Long,
+        notes: String
+    ) {
+        viewModelScope.launch {
+            val cleanPair = pair.trim().uppercase().ifEmpty { "EUR/USD" }
+            val entity = TradeResultEntity(
+                timestampMs = System.currentTimeMillis(),
+                pair = cleanPair,
+                isOtc = isOtc,
+                mode = mode.label,
+                expirySeconds = expirySeconds,
+                timeframeStage = settings.value.activeWorkflowStage.shortLabel,
+                direction = direction,
+                entryPrice = entryPrice,
+                expiryPrice = expiryPrice,
+                payoutPercent = payoutPercent,
+                result = result,
+                isHypotheticalWait = direction == "WAIT",
+                latencyMs = latencyMs,
+                notes = notes.trim()
+            )
+            dataRepo.insertTrade(entity)
+        }
+    }
+
+    fun resolvePendingTrade(trade: TradeResultEntity, outcome: String, expiryPrice: Double?) {
+        viewModelScope.launch {
+            dataRepo.updateTrade(
+                trade.copy(
+                    result = outcome,
+                    expiryPrice = expiryPrice ?: trade.expiryPrice ?: trade.entryPrice
+                )
+            )
+        }
+    }
+
+    fun deleteTrade(id: Long) {
+        viewModelScope.launch { dataRepo.deleteTrade(id) }
+    }
+
+    fun clearTrades() {
+        viewModelScope.launch { dataRepo.clearTrades() }
+    }
+
+    fun clearTicks() {
+        viewModelScope.launch { dataRepo.clearTicks() }
+    }
+
+    fun clearOcrLogs() {
+        viewModelScope.launch { dataRepo.clearOcrLogs() }
+    }
+
+    fun buildCsvExport(filterOtcOnly: Boolean? = null): String {
+        val list = when (filterOtcOnly) {
+            null -> allTradesForExport.value
+            else -> allTradesForExport.value.filter { it.isOtc == filterOtcOnly }
+        }
+        return StatsCalculator.toCsv(list)
+    }
+
+    fun saveCalibrationSample(isLandscape: Boolean, uri: Uri) {
+        viewModelScope.launch {
+            _calibrationSampleError.value = null
+            val bitmap = sampleStore.saveSample(isLandscape, uri)
+            if (bitmap != null) {
+                if (isLandscape) {
+                    _landscapeSampleBitmap.value = bitmap
+                } else {
+                    _portraitSampleBitmap.value = bitmap
+                }
+                _calibrationOcrPreview.value = null
+            } else {
+                _calibrationSampleError.value = "স্ক্রিনশট লোড করা যায়নি। অন্য একটি ছবি চেষ্টা করুন।"
+            }
+        }
+    }
+
+    fun clearCalibrationSample(isLandscape: Boolean) {
+        viewModelScope.launch {
+            sampleStore.clearSample(isLandscape)
+            if (isLandscape) {
+                _landscapeSampleBitmap.value = null
+            } else {
+                _portraitSampleBitmap.value = null
+            }
+            _calibrationOcrPreview.value = null
+            _calibrationSampleError.value = null
+        }
+    }
+
+    fun clearCalibrationOcrPreview() {
+        _calibrationOcrPreview.value = null
+    }
+
+    fun runCalibrationOcrTest(isLandscape: Boolean, draftCrops: Map<CropZone, NormalizedRect>) {
+        val source = if (isLandscape) _landscapeSampleBitmap.value else _portraitSampleBitmap.value
+        if (source == null || source.isRecycled) return
+        if (_isCalibrationOcrRunning.value) return
+
+        viewModelScope.launch(Dispatchers.Default) {
+            _isCalibrationOcrRunning.value = true
+            val startMs = System.currentTimeMillis()
+            try {
+                val pairCrop = draftCrops[CropZone.PAIR]?.let { calibrationOcrEngine.cropZone(source, it) }
+                val payoutCrop = draftCrops[CropZone.PAYOUT]?.let { calibrationOcrEngine.cropZone(source, it) }
+                val timerCrop = draftCrops[CropZone.TIMER]?.let { calibrationOcrEngine.cropZone(source, it) }
+                val priceCrop = draftCrops[CropZone.PRICE]?.let { calibrationOcrEngine.cropZone(source, it) }
+                val chartCrop = draftCrops[CropZone.CHART]?.let { calibrationOcrEngine.cropZone(source, it) }
+
+                val rawPair = pairCrop?.let { calibrationOcrEngine.recognizeText(it) } ?: ""
+                val rawPayout = payoutCrop?.let { calibrationOcrEngine.recognizeText(it) } ?: ""
+                val rawTimer = timerCrop?.let { calibrationOcrEngine.recognizeText(it) } ?: ""
+                val rawPrice = priceCrop?.let { calibrationOcrEngine.recognizeText(it) } ?: ""
+                val candleMetrics = chartCrop?.let { CandleAnalyzer.analyzeLatestCandle(it) }
+                    ?: CandleAnalyzer.analyzeLatestCandle(source)
+
+                pairCrop?.recycle()
+                payoutCrop?.recycle()
+                timerCrop?.recycle()
+                priceCrop?.recycle()
+                chartCrop?.recycle()
+
+                val parsedPair = PriceSanityParser.parsePair(rawPair)
+                val parsedPayout = PriceSanityParser.parsePayoutPercent(rawPayout)
+                val parsedTimer = PriceSanityParser.parseTimerSeconds(rawTimer)
+                val priceResult = PriceSanityParser.parsePrice(
+                    rawText = rawPrice,
+                    previousValidPrice = null,
+                    lastKnownPayout = parsedPayout
+                )
+
+                val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+                _calibrationOcrPreview.value = CalibrationOcrPreview(
+                    isLandscape = isLandscape,
+                    pairRaw = rawPair.replace("\n", " ").trim(),
+                    pairParsed = parsedPair?.first,
+                    isOtc = parsedPair?.second,
+                    payoutRaw = rawPayout.replace("\n", " ").trim(),
+                    payoutParsed = parsedPayout,
+                    timerRaw = rawTimer.replace("\n", " ").trim(),
+                    timerSeconds = parsedTimer,
+                    priceRaw = rawPrice.replace("\n", " ").trim(),
+                    priceResult = priceResult,
+                    candle = candleMetrics,
+                    latencyMs = elapsed
+                )
+            } finally {
+                _isCalibrationOcrRunning.value = false
+            }
+        }
+    }
+
+    override fun onCleared() {
+        calibrationOcrEngine.close()
+        super.onCleared()
+    }
+}

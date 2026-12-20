@@ -1,0 +1,515 @@
+package com.example.service
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.Intent
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.core.content.res.ResourcesCompat
+import com.example.MainActivity
+import com.example.R
+import com.example.domain.LiveScannerState
+import com.example.domain.RiskStatus
+import com.example.domain.SignalType
+import com.example.domain.WorkflowStage
+import kotlin.math.abs
+
+/**
+ * Manages the SYSTEM_ALERT_WINDOW floating circular bubble and compact expanded control menu.
+ * Uses pure Android Views with bundled Hind Siliguri & JetBrains Mono fonts for crash-proof,
+ * ultra-lightweight Service overlay rendering across API 24–37.
+ */
+class FloatingBubbleController(private val context: Context) {
+
+    private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+    private val monoTypeface: Typeface? = runCatching {
+        ResourcesCompat.getFont(context, R.font.jetbrains_mono)
+    }.getOrNull()
+    private val bnTypeface: Typeface? = runCatching {
+        ResourcesCompat.getFont(context, R.font.hind_siliguri)
+    }.getOrNull()
+
+    private var rootView: View? = null
+    private var params: WindowManager.LayoutParams? = null
+    private var bubbleContainer: LinearLayout? = null
+    private var menuContainer: LinearLayout? = null
+
+    // Bubble views (collapsed state)
+    private var bubbleSignalText: TextView? = null
+    private var bubbleTimerText: TextView? = null
+    private var bubblePayoutText: TextView? = null
+
+    // Expanded menu views
+    private var menuEntryBanner: TextView? = null
+    private var menuLatencyText: TextView? = null
+    private var menuRiskText: TextView? = null
+    private var menuFilterText: TextView? = null
+    private var menuTickBtn: TextView? = null
+    private var menuPauseBtn: TextView? = null
+    private var stageHtfBtn: TextView? = null
+    private var stageM5Btn: TextView? = null
+    private var stageM1Btn: TextView? = null
+
+    private var isShown = false
+    private var lastRenderedState: LiveScannerState = LiveScannerState()
+
+    private fun dp(value: Int): Int = TypedValue.applyDimension(
+        TypedValue.COMPLEX_UNIT_DIP,
+        value.toFloat(),
+        context.resources.displayMetrics
+    ).toInt()
+
+    private fun overlayType(): Int {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    fun show(initialState: LiveScannerState) {
+        if (isShown) {
+            update(initialState)
+            return
+        }
+
+        val container = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.END
+        }
+
+        val bubble = buildCollapsedBubble()
+        val menu = buildExpandedMenu()
+        menu.visibility = View.GONE
+
+        container.addView(bubble)
+        container.addView(menu)
+
+        val layoutParams = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            overlayType(),
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = dp(24)
+            y = dp(160)
+        }
+
+        var startX = 0
+        var startY = 0
+        var startTouchX = 0f
+        var startTouchY = 0f
+        var moved = false
+
+        bubble.setOnTouchListener { _, event ->
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    startX = layoutParams.x
+                    startY = layoutParams.y
+                    startTouchX = event.rawX
+                    startTouchY = event.rawY
+                    moved = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = (event.rawX - startTouchX).toInt()
+                    val dy = (event.rawY - startTouchY).toInt()
+                    if (abs(dx) > dp(6) || abs(dy) > dp(6)) {
+                        moved = true
+                    }
+                    layoutParams.x = (startX + dx).coerceAtLeast(0)
+                    layoutParams.y = (startY + dy).coerceAtLeast(dp(24))
+                    runCatching { windowManager.updateViewLayout(container, layoutParams) }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!moved) {
+                        val expand = !lastRenderedState.isMenuExpanded
+                        ScannerSessionHub.setMenuExpanded(expand)
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+
+        bubbleContainer = bubble
+        menuContainer = menu
+        rootView = container
+        params = layoutParams
+
+        runCatching {
+            windowManager.addView(container, layoutParams)
+            isShown = true
+            update(initialState)
+        }
+    }
+
+    private fun buildCollapsedBubble(): LinearLayout {
+        val sizePx = dp(76)
+        return LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(sizePx, sizePx)
+            background = createCircleBackground(Color.parseColor("#0B1117"), Color.parseColor("#00E5FF"), dp(2))
+            elevation = dp(8).toFloat()
+            contentDescription = "ApexPulse floating scanner bubble"
+
+            val sig = TextView(context).apply {
+                text = "WAIT"
+                setTextColor(Color.parseColor("#F59E0B"))
+                textSize = 13f
+                typeface = monoTypeface ?: Typeface.MONOSPACE
+                gravity = Gravity.CENTER
+                includeFontPadding = false
+            }
+            val timer = TextView(context).apply {
+                text = "60s"
+                setTextColor(Color.parseColor("#F1F5F9"))
+                textSize = 11f
+                typeface = monoTypeface ?: Typeface.MONOSPACE
+                gravity = Gravity.CENTER
+                includeFontPadding = false
+            }
+            val payout = TextView(context).apply {
+                text = "--%"
+                setTextColor(Color.parseColor("#94A3B8"))
+                textSize = 10f
+                typeface = monoTypeface ?: Typeface.MONOSPACE
+                gravity = Gravity.CENTER
+                includeFontPadding = false
+            }
+
+            addView(sig)
+            addView(timer)
+            addView(payout)
+
+            bubbleSignalText = sig
+            bubbleTimerText = timer
+            bubblePayoutText = payout
+        }
+    }
+
+    private fun buildExpandedMenu(): LinearLayout {
+        val widthPx = dp(248)
+        return LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            layoutParams = LinearLayout.LayoutParams(widthPx, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(8)
+            }
+            background = createRoundedBackground(Color.parseColor("#F20B1117"), Color.parseColor("#1E2C3A"), dp(16), dp(1))
+            elevation = dp(12).toFloat()
+
+            // Mask notice
+            val maskLabel = TextView(context).apply {
+                text = "স্ক্যান মাস্কড • মেনু খোলা"
+                setTextColor(Color.parseColor("#F59E0B"))
+                textSize = 11f
+                typeface = bnTypeface ?: Typeface.DEFAULT_BOLD
+                setPadding(0, 0, 0, dp(6))
+            }
+            addView(maskLabel)
+
+            // Entry call banner (strictly hidden on WAIT / STALE / Risk Block)
+            val entryBanner = TextView(context).apply {
+                text = ""
+                textSize = 12f
+                typeface = bnTypeface ?: Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                setPadding(dp(8), dp(6), dp(8), dp(6))
+                visibility = View.GONE
+            }
+            addView(entryBanner)
+            menuEntryBanner = entryBanner
+
+            // Workflow step pills
+            val stageRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(6) }
+            }
+
+            val htf = createChipButton("15m/1h") {
+                ScannerSessionHub.onWorkflowStageChanged?.invoke(WorkflowStage.HTF_15M_1H)
+            }
+            val m5 = createChipButton("5m") {
+                ScannerSessionHub.onWorkflowStageChanged?.invoke(WorkflowStage.M5)
+            }
+            val m1 = createChipButton("1m") {
+                ScannerSessionHub.onWorkflowStageChanged?.invoke(WorkflowStage.M1)
+            }
+            stageRow.addView(htf, LinearLayout.LayoutParams(0, dp(40), 1.3f).apply { marginEnd = dp(4) })
+            stageRow.addView(m5, LinearLayout.LayoutParams(0, dp(40), 0.9f).apply { marginEnd = dp(4) })
+            stageRow.addView(m1, LinearLayout.LayoutParams(0, dp(40), 0.9f))
+            addView(stageRow)
+
+            stageHtfBtn = htf
+            stageM5Btn = m5
+            stageM1Btn = m1
+
+            // Guard & Latency rows
+            val latencyTv = TextView(context).apply {
+                text = "Latency: 0ms"
+                setTextColor(Color.parseColor("#94A3B8"))
+                textSize = 11f
+                typeface = monoTypeface ?: Typeface.MONOSPACE
+                setPadding(0, dp(8), 0, dp(2))
+            }
+            val riskTv = TextView(context).apply {
+                text = "Risk Guard: OK"
+                setTextColor(Color.parseColor("#10B981"))
+                textSize = 11f
+                typeface = monoTypeface ?: Typeface.MONOSPACE
+                setPadding(0, dp(2), 0, dp(2))
+            }
+            val filterTv = TextView(context).apply {
+                text = "Filter: PASSED"
+                setTextColor(Color.parseColor("#10B981"))
+                textSize = 11f
+                typeface = monoTypeface ?: Typeface.MONOSPACE
+                setPadding(0, dp(2), 0, dp(8))
+            }
+            addView(latencyTv)
+            addView(riskTv)
+            addView(filterTv)
+            menuLatencyText = latencyTv
+            menuRiskText = riskTv
+            menuFilterText = filterTv
+
+            // Tick recorder toggle button
+            val tickBtn = createActionButton("Tick Recorder: OFF", "#111B24", "#94A3B8") {
+                ScannerSessionHub.onTickRecorderToggled?.invoke(!lastRenderedState.tickRecorderEnabled)
+            }
+            addView(tickBtn, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(42)
+            ).apply { bottomMargin = dp(6) })
+            menuTickBtn = tickBtn
+
+            // Open Results Tab
+            val resultsBtn = createActionButton("ফলাফল ট্যাব (Results)", "#003844", "#00E5FF") {
+                ScannerSessionHub.setMenuExpanded(false)
+                ScannerSessionHub.onOpenResultsRequested?.invoke()
+                val intent = Intent(context, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    putExtra(MainActivity.EXTRA_OPEN_TAB, "results")
+                }
+                context.startActivity(intent)
+            }
+            addView(resultsBtn, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(42)
+            ).apply { bottomMargin = dp(6) })
+
+            // Pause & Close row
+            val footerRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+            }
+            val pauseBtn = createActionButton("বিরতি", "#111B24", "#F1F5F9") {
+                ScannerSessionHub.onTogglePauseRequested?.invoke()
+            }
+            val closeBtn = createActionButton("বন্ধ", "#3F1215", "#EF4444") {
+                ScannerSessionHub.onStopServiceRequested?.invoke()
+            }
+            footerRow.addView(pauseBtn, LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginEnd = dp(6) })
+            footerRow.addView(closeBtn, LinearLayout.LayoutParams(0, dp(42), 1f))
+            addView(footerRow)
+            menuPauseBtn = pauseBtn
+        }
+    }
+
+    private fun createChipButton(label: String, onClick: () -> Unit): TextView {
+        return TextView(context).apply {
+            text = label
+            gravity = Gravity.CENTER
+            textSize = 11f
+            typeface = monoTypeface ?: Typeface.MONOSPACE
+            setTextColor(Color.parseColor("#94A3B8"))
+            background = createRoundedBackground(Color.parseColor("#111B24"), Color.parseColor("#1E2C3A"), dp(10), dp(1))
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun createActionButton(
+        label: String,
+        bgHex: String,
+        fgHex: String,
+        onClick: () -> Unit
+    ): TextView {
+        return TextView(context).apply {
+            text = label
+            gravity = Gravity.CENTER
+            textSize = 12f
+            typeface = bnTypeface ?: Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor(fgHex))
+            background = createRoundedBackground(Color.parseColor(bgHex), Color.parseColor("#1E2C3A"), dp(10), dp(1))
+            setOnClickListener { onClick() }
+        }
+    }
+
+    fun update(state: LiveScannerState) {
+        lastRenderedState = state
+        if (!isShown) return
+
+        val (sigColor, borderHex) = when (state.signal) {
+            SignalType.UP -> Color.parseColor("#10B981") to "#10B981"
+            SignalType.DOWN -> Color.parseColor("#EF4444") to "#EF4444"
+            SignalType.WAIT -> Color.parseColor("#F59E0B") to "#F59E0B"
+            SignalType.STALE -> Color.parseColor("#F59E0B") to "#EF4444"
+        }
+
+        bubbleContainer?.background = createCircleBackground(
+            Color.parseColor("#E60B1117"),
+            Color.parseColor(borderHex),
+            dp(2)
+        )
+        bubbleSignalText?.apply {
+            text = state.signal.asciiLabel
+            setTextColor(sigColor)
+        }
+        bubbleTimerText?.text = "${state.candleSecondsRemaining}s"
+        bubblePayoutText?.text = state.payoutPercent?.let { "$it%" } ?: "--%"
+
+        menuContainer?.visibility = if (state.isMenuExpanded) View.VISIBLE else View.GONE
+
+        // Strictly never show "এখনই এন্ট্রি!" when signal is WAIT or STALE or blocked
+        menuEntryBanner?.apply {
+            if (state.hasEntryCall && (state.signal == SignalType.UP || state.signal == SignalType.DOWN)) {
+                visibility = View.VISIBLE
+                text = "এখনই এন্ট্রি! (${state.signal.asciiLabel})"
+                setTextColor(Color.parseColor("#041016"))
+                background = createRoundedBackground(sigColor, sigColor, dp(10), 0)
+            } else {
+                visibility = View.GONE
+            }
+        }
+
+        menuLatencyText?.apply {
+            text = "Latency: ${state.lastLatencyMs}ms"
+            setTextColor(
+                if (state.signal == SignalType.STALE || state.lastLatencyMs > 1500L) {
+                    Color.parseColor("#F59E0B")
+                } else {
+                    Color.parseColor("#94A3B8")
+                }
+            )
+        }
+
+        menuRiskText?.apply {
+            when (state.riskStatus) {
+                RiskStatus.OK -> {
+                    text = "Risk Guard: OK"
+                    setTextColor(Color.parseColor("#10B981"))
+                }
+                RiskStatus.WARN_LOW_PAYOUT -> {
+                    text = "Risk: LOW PAYOUT (${state.payoutPercent ?: 0}%)"
+                    setTextColor(Color.parseColor("#F59E0B"))
+                }
+                RiskStatus.BLOCK_LOW_PAYOUT -> {
+                    text = "BLOCKED: PAYOUT ${state.payoutPercent ?: 0}%"
+                    setTextColor(Color.parseColor("#EF4444"))
+                }
+                RiskStatus.BLOCK_LOSS_LIMIT -> {
+                    text = "BLOCKED: LOSS STREAK (${state.consecutiveLosses})"
+                    setTextColor(Color.parseColor("#EF4444"))
+                }
+            }
+        }
+
+        menuFilterText?.apply {
+            if (state.lastFilterCode == "PASSED") {
+                text = "Filter: PASSED (${state.marketRegime})"
+                setTextColor(Color.parseColor("#10B981"))
+            } else {
+                text = "Filter: ${state.lastFilterCode}"
+                setTextColor(Color.parseColor("#F59E0B"))
+            }
+        }
+
+        menuTickBtn?.apply {
+            if (state.tickRecorderEnabled) {
+                text = "Tick Recorder: ON"
+                setTextColor(Color.parseColor("#10B981"))
+                background = createRoundedBackground(Color.parseColor("#063727"), Color.parseColor("#10B981"), dp(10), dp(1))
+            } else {
+                text = "Tick Recorder: OFF"
+                setTextColor(Color.parseColor("#94A3B8"))
+                background = createRoundedBackground(Color.parseColor("#111B24"), Color.parseColor("#1E2C3A"), dp(10), dp(1))
+            }
+        }
+
+        menuPauseBtn?.text = if (state.isPaused) "চালু" else "বিরতি"
+
+        updateStageChip(stageHtfBtn, state.activeWorkflowStage == WorkflowStage.HTF_15M_1H)
+        updateStageChip(stageM5Btn, state.activeWorkflowStage == WorkflowStage.M5)
+        updateStageChip(stageM1Btn, state.activeWorkflowStage == WorkflowStage.M1)
+    }
+
+    private fun updateStageChip(view: TextView?, active: Boolean) {
+        view ?: return
+        if (active) {
+            view.setTextColor(Color.parseColor("#00E5FF"))
+            view.background = createRoundedBackground(
+                Color.parseColor("#003844"),
+                Color.parseColor("#00E5FF"),
+                dp(10),
+                dp(1)
+            )
+        } else {
+            view.setTextColor(Color.parseColor("#94A3B8"))
+            view.background = createRoundedBackground(
+                Color.parseColor("#111B24"),
+                Color.parseColor("#1E2C3A"),
+                dp(10),
+                dp(1)
+            )
+        }
+    }
+
+    fun hide() {
+        if (!isShown) return
+        rootView?.let { runCatching { windowManager.removeView(it) } }
+        rootView = null
+        isShown = false
+    }
+
+    private fun createCircleBackground(fillColor: Int, strokeColor: Int, strokeWidth: Int): GradientDrawable {
+        return GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(fillColor)
+            setStroke(strokeWidth, strokeColor)
+        }
+    }
+
+    private fun createRoundedBackground(
+        fillColor: Int,
+        strokeColor: Int,
+        radiusPx: Int,
+        strokeWidth: Int
+    ): GradientDrawable {
+        return GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = radiusPx.toFloat()
+            setColor(fillColor)
+            if (strokeWidth > 0) setStroke(strokeWidth, strokeColor)
+        }
+    }
+}

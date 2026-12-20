@@ -1,0 +1,6 @@
+{
+  "name": "ApexPulse",
+  "description": "Local-only Quotex chart floating scanner overlay with hybrid ML Kit OCR, candle color analysis, LatencyGuard, RiskGuard, and Room statistical Results lab.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

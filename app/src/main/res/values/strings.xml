@@ -1,0 +1,72 @@
+<resources>
+    <string name="app_name">ApexPulse</string>
+    <string name="app_subtitle">কোটেক্স চার্ট স্ক্যানার • লোকাল অনলি</string>
+
+    <!-- Navigation -->
+    <string name="nav_scanner">স্ক্যানার</string>
+    <string name="nav_results">ফলাফল</string>
+    <string name="nav_guards">গার্ড</string>
+
+    <!-- Service Notification -->
+    <string name="notification_channel_name">স্ক্যানার সার্ভিস</string>
+    <string name="notification_channel_desc">কোটেক্স চার্ট স্ক্যানিং ও ফ্লোটিং বাবল স্ট্যাটাস</string>
+    <string name="notification_title">ApexPulse চালু আছে</string>
+    <string name="notification_text_scanning">স্ক্রিন স্ক্যান সক্রিয় • অটো-ট্রেড বন্ধ</string>
+    <string name="notification_text_paused">স্ক্যানিং বিরতিতে আছে</string>
+    <string name="notification_action_stop">বন্ধ করুন</string>
+
+    <!-- Permissions -->
+    <string name="perm_overlay_title">ফ্লোটিং বাবল অনুমতি</string>
+    <string name="perm_overlay_desc">SYSTEM_ALERT_WINDOW (অন্য অ্যাপের উপরে দেখানোর জন্য)</string>
+    <string name="perm_notification_title">নোটিফিকেশন অনুমতি</string>
+    <string name="perm_notification_desc">POST_NOTIFICATIONS (ফোরগ্রাউন্ড সার্ভিস স্ট্যাটাস)</string>
+    <string name="perm_projection_title">স্ক্রিন ক্যাপচার সেশন</string>
+    <string name="perm_projection_desc">MediaProjection (প্রতি সেশনে অনুমতি প্রয়োজন)</string>
+    <string name="status_granted">সক্রিয়</string>
+    <string name="status_required">প্রয়োজন</string>
+    <string name="action_grant">অনুমতি দিন</string>
+
+    <!-- Scanner Cockpit -->
+    <string name="action_start_scan">ফ্লোটিং স্ক্যানার চালু করুন</string>
+    <string name="action_stop_scan">স্ক্যানার বন্ধ করুন</string>
+    <string name="action_pause_scan">বিরতি</string>
+    <string name="action_resume_scan">চালু</string>
+    <string name="action_calibrate">ক্রপ জোন ক্যালিব্রেট করুন</string>
+    <string name="label_entry_now">এখনই এন্ট্রি!</string>
+    <string name="label_no_entry">এন্ট্রি নেই — অপেক্ষা করুন</string>
+    <string name="label_stale_blocked">ডেটা পুরনো (STALE) — এন্ট্রি বন্ধ</string>
+    <string name="label_risk_blocked">রিস্ক গার্ড ব্লক — এন্ট্রি বন্ধ</string>
+    <string name="label_workflow_title">টপ-ডাউন স্ক্যান ধাপ</string>
+    <string name="stage_htf">HTF 15m/1h</string>
+    <string name="stage_m5">5m</string>
+    <string name="stage_m1">Watch 1m</string>
+    <string name="label_tick_recorder">টিক রেকর্ডার</string>
+    <string name="label_no_autotrade">শুধুমাত্র স্ক্যান • কখনো Buy/Sell ট্যাপ করে না</string>
+
+    <!-- Results & Stats -->
+    <string name="tab_otc">OTC মার্কেট</string>
+    <string name="tab_real">REAL মার্কেট</string>
+    <string name="label_verdict_insufficient">অপর্যাপ্ত ডেটা</string>
+    <string name="label_verdict_unproven">প্রমাণিত নয়</string>
+    <string name="label_verdict_edge">সম্ভাব্য এজ</string>
+    <string name="action_manual_entry">ম্যানুয়াল পেপার এন্ট্রি</string>
+    <string name="action_export_csv">CSV এক্সপোর্ট</string>
+    <string name="empty_results_title">এখনো কোনো রেকর্ড নেই (N=0)</string>
+    <string name="empty_results_desc">ভুয়া অ্যাকুরেসি দেখানো হয় না। লাইভ স্ক্যান শুরু করুন অথবা পেপার এন্ট্রি যোগ করে ব্রেক-ইভেন ও Wilson CI পরীক্ষা করুন।</string>
+    <string name="label_hypothetical_wait">কাল্পনিক WAIT স্কোর (আসল উইন রেটে যুক্ত নয়)</string>
+    <string name="label_oos_split">ক্রোনোলজিক্যাল ৫০/৫০ আউট-অফ-স্যাম্পল স্প্লিট</string>
+
+    <!-- Guards & Calibration -->
+    <string name="label_latency_guard">LatencyGuard</string>
+    <string name="label_risk_guard">RiskGuard</string>
+    <string name="label_ocr_error_log">OCR ত্রুটি ও প্রাইস জাম্প লগ</string>
+    <string name="label_calibration_title">ক্রপ বক্স ক্যালিব্রেশন</string>
+    <string name="action_save_crops">সংরক্ষণ করুন</string>
+    <string name="action_reset_crops">রিসেট</string>
+    <string name="action_pick_screenshot">স্ক্রিনশট বেছে নিন</string>
+    <string name="action_clear_screenshot">মুছুন</string>
+    <string name="action_test_ocr">টেস্ট OCR</string>
+    <string name="label_test_ocr_title">৫টি ক্রপ জোনের লাইভ OCR টেস্ট</string>
+    <string name="label_test_ocr_empty">গ্যালারি থেকে কোটেক্স স্ক্রিনশট বেছে নিয়ে টেস্ট OCR চাপুন।</string>
+    <string name="label_screenshot_save_error">স্ক্রিনশট লোড করা যায়নি। অন্য একটি ছবি চেষ্টা করুন।</string>
+</resources>
