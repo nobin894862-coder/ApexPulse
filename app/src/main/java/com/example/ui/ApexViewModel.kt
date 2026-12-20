@@ -47,6 +47,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -140,19 +141,6 @@ class ApexViewModel(application: Application) : AndroidViewModel(application) {
     private val _calibrationSampleError = MutableStateFlow<String?>(null)
     val calibrationSampleError: StateFlow<String?> = _calibrationSampleError.asStateFlow()
 
-    init {
-        viewModelScope.launch {
-            _portraitSampleBitmap.value = sampleStore.loadSample(isLandscape = false)
-            _landscapeSampleBitmap.value = sampleStore.loadSample(isLandscape = true)
-        }
-        viewModelScope.launch(Dispatchers.IO) {
-            _recoverySnapshot.value = recoveryCoordinator.recover(
-                executionGuard = executionGuard,
-                maxDailyLossPct = settings.value.maxDailyLossPct
-            )
-        }
-    }
-
     val liveState: StateFlow<LiveScannerState> = ScannerSessionHub.state
 
     val settings: StateFlow<ScannerSettings> = prefsRepo.settings.stateIn(
@@ -160,6 +148,22 @@ class ApexViewModel(application: Application) : AndroidViewModel(application) {
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = ScannerSettings()
     )
+
+    init {
+        viewModelScope.launch {
+            _portraitSampleBitmap.value = sampleStore.loadSample(isLandscape = false)
+            _landscapeSampleBitmap.value = sampleStore.loadSample(isLandscape = true)
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val persisted = prefsRepo.settings.first()
+                _recoverySnapshot.value = recoveryCoordinator.recover(
+                    executionGuard = executionGuard,
+                    maxDailyLossPct = persisted.maxDailyLossPct
+                )
+            }
+        }
+    }
 
     private val _selectedMarketIsOtc = MutableStateFlow(true)
     val selectedMarketIsOtc: StateFlow<Boolean> = _selectedMarketIsOtc.asStateFlow()
@@ -190,19 +194,24 @@ class ApexViewModel(application: Application) : AndroidViewModel(application) {
 
     val marketLabState: StateFlow<MarketLabUiState> = combine(
         _selectedMarketIsOtc,
-        dataRepo.observeMarketChronological(true),
-        dataRepo.observeMarketChronological(false),
-        dataRepo.observeHypotheticalWait(true),
-        dataRepo.observeHypotheticalWait(false)
-    ) { isOtc, otcAsc, realAsc, otcWait, realWait ->
-        val activeAsc = if (isOtc) otcAsc else realAsc
-        val activeWait = if (isOtc) otcWait else realWait
+        combine(
+            dataRepo.observeMarketChronological(true),
+            dataRepo.observeMarketChronological(false)
+        ) { otcAsc, realAsc -> otcAsc to realAsc },
+        combine(
+            dataRepo.observeHypotheticalWait(true),
+            dataRepo.observeHypotheticalWait(false)
+        ) { otcWait, realWait -> otcWait to realWait },
+        settings.map { it.minPayoutPercent }
+    ) { isOtc, decidedPair, waitPair, minPayout ->
+        val activeAsc = if (isOtc) decidedPair.first else decidedPair.second
+        val activeWait = if (isOtc) waitPair.first else waitPair.second
         MarketLabUiState(
             isOtc = isOtc,
             tradesDesc = activeAsc.sortedByDescending { it.timestampMs },
             hypotheticalWaitDesc = activeWait,
-            stats = StatsCalculator.calculate(activeAsc, settings.value.minPayoutPercent.toDouble()),
-            split = StatsCalculator.chronologicalSplit(activeAsc, settings.value.minPayoutPercent.toDouble())
+            stats = StatsCalculator.calculate(activeAsc, minPayout.toDouble()),
+            split = StatsCalculator.chronologicalSplit(activeAsc, minPayout.toDouble())
         )
     }.stateIn(
         scope = viewModelScope,

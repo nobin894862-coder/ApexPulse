@@ -86,6 +86,9 @@ class ApexDataRepository(private val db: ApexDatabase) {
     suspend fun getAllJournalAsc(): List<TradeJournalEntity> =
         db.tradeJournalDao().getAllAsc()
 
+    suspend fun upsertJournal(entry: TradeJournalEntity) =
+        db.tradeJournalDao().upsert(entry)
+
     suspend fun getCheckpoint(): BotCheckpointEntity? =
         db.botCheckpointDao().getCheckpoint()
 

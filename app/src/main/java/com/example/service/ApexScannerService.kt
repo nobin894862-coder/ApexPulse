@@ -48,6 +48,7 @@ import com.example.engine.SignalEngine
 import com.example.execution.guard.ExecutionGuard
 import com.example.storage.backup.BackupManager
 import com.example.storage.entity.CandleEntity
+import com.example.storage.entity.TradeJournalEntity
 import com.example.storage.pipeline.AsyncAuditWriter
 import com.example.storage.recovery.StateRecoveryCoordinator
 import com.example.strategy.engine.ClosedCandleAggregator
@@ -334,8 +335,8 @@ class ApexScannerService : Service() {
                         bitmap.recycle()
                     }
                 } else {
-                    // Still auto-score pending trades using last valid price
-                    autoScorePendingTrades(currentState.lastValidPrice, currentState.lastLatencyMs)
+                    // Still auto-score pending trades using last valid price ONLY for matching pair
+                    autoScorePendingTrades(currentState.pair, currentState.lastValidPrice, currentState.lastLatencyMs)
                 }
 
                 delay(SCAN_INTERVAL_MS)
@@ -678,10 +679,15 @@ class ApexScannerService : Service() {
         }
 
         // 6. Log actionable paper signals & hypothetical WAIT snapshots for auto-scoring
+        //    Strictly use finalHasEntry/finalSignal so Module 2 rejected signals are NEVER logged!
         val now = System.currentTimeMillis()
         if (validPrice != null && pairName != "--" && parsedPayout != null) {
-            if (eval.hasEntryCall && now - lastAutoLoggedAtMs >= settings.defaultExpirySeconds * 1000L) {
+            if (finalHasEntry && (finalSignal == SignalType.UP || finalSignal == SignalType.DOWN) &&
+                now - lastAutoLoggedAtMs >= settings.defaultExpirySeconds * 1000L
+            ) {
                 lastAutoLoggedAtMs = now
+                val clientOrderId = "apx-${now}-${pairName.replace("/", "")}"
+                executionGuard.recordStatus(clientOrderId, com.example.execution.model.OrderStatus.SUBMITTED)
                 withContext(Dispatchers.IO) {
                     dataRepo.insertTrade(
                         TradeResultEntity(
@@ -691,17 +697,33 @@ class ApexScannerService : Service() {
                             mode = "DEMO",
                             expirySeconds = settings.defaultExpirySeconds,
                             timeframeStage = settings.activeWorkflowStage.shortLabel,
-                            direction = eval.signal.asciiLabel,
+                            direction = finalSignal.asciiLabel,
                             entryPrice = validPrice,
                             payoutPercent = parsedPayout,
                             result = "PENDING",
                             isHypotheticalWait = false,
                             latencyMs = latencyMs,
-                            notes = eval.reason
+                            notes = finalReason
+                        )
+                    )
+                    dataRepo.upsertJournal(
+                        TradeJournalEntity(
+                            clientOrderId = clientOrderId,
+                            signalId = mod2?.strategySignal?.signalId ?: "sig-$now",
+                            symbol = pairName,
+                            side = if (finalSignal == SignalType.UP) "BUY" else "SELL",
+                            status = "SUBMITTED",
+                            requestedQty = "1",
+                            filledQty = "1",
+                            avgFillPrice = BigDecimal.valueOf(validPrice).toPlainString(),
+                            feePaid = "0",
+                            realizedPnl = "0",
+                            createdAtWallMs = now,
+                            updatedAtWallMs = now
                         )
                     )
                 }
-            } else if (eval.signal == SignalType.WAIT &&
+            } else if (finalSignal == SignalType.WAIT &&
                 settings.activeWorkflowStage == WorkflowStage.M1 &&
                 now - lastWaitLoggedAtMs >= 120_000L
             ) {
@@ -729,14 +751,17 @@ class ApexScannerService : Service() {
             }
         }
 
-        // 7. Auto-score matured PENDING trades at expiry
-        autoScorePendingTrades(validPrice, latencyMs)
+        // 7. Auto-score matured PENDING trades at expiry (strictly matching pair!)
+        autoScorePendingTrades(pairName, validPrice, latencyMs)
     }
 
-    private suspend fun autoScorePendingTrades(currentPrice: Double?, latencyMs: Long) {
+    private suspend fun autoScorePendingTrades(activePair: String, currentPrice: Double?, latencyMs: Long) {
+        if (activePair == "--") return
         val now = System.currentTimeMillis()
         val pending = withContext(Dispatchers.IO) { dataRepo.getPendingTrades() }
         for (trade in pending) {
+            // Never score a pending trade using a different currency pair's price!
+            if (!trade.pair.equals(activePair, ignoreCase = true)) continue
             val expiryTime = trade.timestampMs + trade.expirySeconds * 1000L
             if (now >= expiryTime) {
                 val updated = when {
@@ -760,7 +785,33 @@ class ApexScannerService : Service() {
                     }
                     else -> trade.copy(result = "VOID", expiryPrice = currentPrice)
                 }
-                withContext(Dispatchers.IO) { dataRepo.updateTrade(updated) }
+                withContext(Dispatchers.IO) {
+                    dataRepo.updateTrade(updated)
+                    if (!trade.isHypotheticalWait) {
+                        val cid = "apx-${trade.timestampMs}-${trade.pair.replace("/", "")}"
+                        val outcomePnl = when (updated.result) {
+                            "WIN" -> BigDecimal.valueOf(trade.payoutPercent / 100.0).toPlainString()
+                            "LOSS" -> "-1"
+                            else -> "0"
+                        }
+                        dataRepo.upsertJournal(
+                            TradeJournalEntity(
+                                clientOrderId = cid,
+                                signalId = "sig-${trade.timestampMs}",
+                                symbol = trade.pair,
+                                side = if (trade.direction == "UP") "BUY" else "SELL",
+                                status = if (updated.result == "VOID") "CANCELLED" else "FILLED",
+                                requestedQty = "1",
+                                filledQty = if (updated.result == "VOID") "0" else "1",
+                                avgFillPrice = BigDecimal.valueOf(trade.entryPrice).toPlainString(),
+                                feePaid = "0",
+                                realizedPnl = outcomePnl,
+                                createdAtWallMs = trade.timestampMs,
+                                updatedAtWallMs = now
+                            )
+                        )
+                    }
+                }
             }
         }
     }
@@ -781,16 +832,35 @@ class ApexScannerService : Service() {
     private fun stopScanner() {
         scanLoopJob?.cancel()
         ttlWatchJob?.cancel()
-        virtualDisplay?.release()
-        virtualDisplay = null
-        imageReader?.close()
-        imageReader = null
-        mediaProjection?.stop()
-        mediaProjection = null
-        mainHandler.post { bubbleController.hide() }
-        ScannerSessionHub.resetStopped()
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        // Flush any buffered audit/tick/candle items and save final checkpoint before teardown
+        serviceScope.launch(Dispatchers.IO) {
+            runCatching { tickWriter.flushRemaining() }
+            runCatching { ocrErrorWriter.flushRemaining() }
+            runCatching { filterAuditWriter.flushRemaining() }
+            runCatching { candleWriter.flushRemaining() }
+            runCatching {
+                recoveryCoordinator.saveCheckpoint(
+                    mode = "PAPER",
+                    isKillSwitchActive = ScannerSessionHub.state.value.riskStatus == com.example.domain.RiskStatus.BLOCK_LOSS_LIMIT,
+                    dailyRealizedPnl = BigDecimal.ZERO,
+                    lastSequenceId = checkpointSequenceId,
+                    nowWallMs = System.currentTimeMillis()
+                )
+            }
+        }.invokeOnCompletion {
+            mainHandler.post {
+                virtualDisplay?.release()
+                virtualDisplay = null
+                imageReader?.close()
+                imageReader = null
+                mediaProjection?.stop()
+                mediaProjection = null
+                bubbleController.hide()
+                ScannerSessionHub.resetStopped()
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+            }
+        }
     }
 
     private fun createNotificationChannel() {

@@ -132,13 +132,16 @@ class FloatingBubbleController(private val context: Context) {
                     if (abs(dx) > dp(6) || abs(dy) > dp(6)) {
                         moved = true
                     }
-                    layoutParams.x = (startX + dx).coerceAtLeast(0)
-                    layoutParams.y = (startY + dy).coerceAtLeast(dp(24))
+                    val dm = context.resources.displayMetrics
+                    val maxX = (dm.widthPixels - dp(76)).coerceAtLeast(0)
+                    val maxY = (dm.heightPixels - dp(96)).coerceAtLeast(dp(24))
+                    layoutParams.x = (startX + dx).coerceIn(0, maxX)
+                    layoutParams.y = (startY + dy).coerceIn(dp(24), maxY)
                     runCatching { windowManager.updateViewLayout(container, layoutParams) }
                     true
                 }
-                MotionEvent.ACTION_UP -> {
-                    if (!moved) {
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (event.action == MotionEvent.ACTION_UP && !moved) {
                         val expand = !lastRenderedState.isMenuExpanded
                         ScannerSessionHub.setMenuExpanded(expand)
                     }
@@ -256,9 +259,9 @@ class FloatingBubbleController(private val context: Context) {
             val m1 = createChipButton("1m") {
                 ScannerSessionHub.onWorkflowStageChanged?.invoke(WorkflowStage.M1)
             }
-            stageRow.addView(htf, LinearLayout.LayoutParams(0, dp(40), 1.3f).apply { marginEnd = dp(4) })
-            stageRow.addView(m5, LinearLayout.LayoutParams(0, dp(40), 0.9f).apply { marginEnd = dp(4) })
-            stageRow.addView(m1, LinearLayout.LayoutParams(0, dp(40), 0.9f))
+            stageRow.addView(htf, LinearLayout.LayoutParams(0, dp(48), 1.3f).apply { marginEnd = dp(4) })
+            stageRow.addView(m5, LinearLayout.LayoutParams(0, dp(48), 0.9f).apply { marginEnd = dp(4) })
+            stageRow.addView(m1, LinearLayout.LayoutParams(0, dp(48), 0.9f))
             addView(stageRow)
 
             stageHtfBtn = htf
@@ -300,7 +303,7 @@ class FloatingBubbleController(private val context: Context) {
             }
             addView(tickBtn, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(42)
+                dp(48)
             ).apply { bottomMargin = dp(6) })
             menuTickBtn = tickBtn
 
@@ -316,7 +319,7 @@ class FloatingBubbleController(private val context: Context) {
             }
             addView(resultsBtn, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(42)
+                dp(48)
             ).apply { bottomMargin = dp(6) })
 
             // Pause & Close row
@@ -329,8 +332,8 @@ class FloatingBubbleController(private val context: Context) {
             val closeBtn = createActionButton("বন্ধ", "#3F1215", "#EF4444") {
                 ScannerSessionHub.onStopServiceRequested?.invoke()
             }
-            footerRow.addView(pauseBtn, LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginEnd = dp(6) })
-            footerRow.addView(closeBtn, LinearLayout.LayoutParams(0, dp(42), 1f))
+            footerRow.addView(pauseBtn, LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(6) })
+            footerRow.addView(closeBtn, LinearLayout.LayoutParams(0, dp(48), 1f))
             addView(footerRow)
             menuPauseBtn = pauseBtn
         }
@@ -390,9 +393,11 @@ class FloatingBubbleController(private val context: Context) {
 
         menuContainer?.visibility = if (state.isMenuExpanded) View.VISIBLE else View.GONE
 
-        // Strictly never show "এখনই এন্ট্রি!" when signal is WAIT or STALE or blocked
+        // Strictly never show "এখনই এন্ট্রি!" when signal is WAIT, STALE, or risk-blocked
+        val riskBlocked = state.riskStatus == RiskStatus.BLOCK_LOW_PAYOUT ||
+            state.riskStatus == RiskStatus.BLOCK_LOSS_LIMIT
         menuEntryBanner?.apply {
-            if (state.hasEntryCall && (state.signal == SignalType.UP || state.signal == SignalType.DOWN)) {
+            if (!riskBlocked && state.hasEntryCall && (state.signal == SignalType.UP || state.signal == SignalType.DOWN)) {
                 visibility = View.VISIBLE
                 text = "এখনই এন্ট্রি! (${state.signal.asciiLabel})"
                 setTextColor(Color.parseColor("#041016"))
