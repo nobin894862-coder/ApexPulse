@@ -13,6 +13,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.domain.CropZone
 import com.example.domain.DefaultCropPresets
+import com.example.domain.MarketMode
 import com.example.domain.NormalizedRect
 import com.example.domain.ScannerSettings
 import com.example.domain.WorkflowStage
@@ -59,12 +60,17 @@ class ApexPreferencesRepository(private val context: Context) {
         val PORTRAIT_SELL_ANCHOR = stringPreferencesKey("portrait_sell_anchor")
         val LANDSCAPE_BUY_ANCHOR = stringPreferencesKey("landscape_buy_anchor")
         val LANDSCAPE_SELL_ANCHOR = stringPreferencesKey("landscape_sell_anchor")
+        // Hard Manual Market Mode Override (defaults to AUTO)
+        val MARKET_MODE = stringPreferencesKey("market_mode_override")
     }
 
     val settings: Flow<ScannerSettings> = context.apexPrefsDataStore.data.map { prefs ->
         val stageName = prefs[Keys.WORKFLOW_STAGE] ?: WorkflowStage.HTF_15M_1H.name
         val stage = runCatching { WorkflowStage.valueOf(stageName) }
             .getOrDefault(WorkflowStage.HTF_15M_1H)
+        val modeName = prefs[Keys.MARKET_MODE] ?: MarketMode.AUTO.name
+        val marketMode = runCatching { MarketMode.valueOf(modeName) }
+            .getOrDefault(MarketMode.AUTO)
 
         ScannerSettings(
             minPayoutPercent = prefs[Keys.MIN_PAYOUT] ?: 85,
@@ -103,7 +109,8 @@ class ApexPreferencesRepository(private val context: Context) {
             portraitBuyAnchor = deserializeSingleRect(prefs[Keys.PORTRAIT_BUY_ANCHOR]),
             portraitSellAnchor = deserializeSingleRect(prefs[Keys.PORTRAIT_SELL_ANCHOR]),
             landscapeBuyAnchor = deserializeSingleRect(prefs[Keys.LANDSCAPE_BUY_ANCHOR]),
-            landscapeSellAnchor = deserializeSingleRect(prefs[Keys.LANDSCAPE_SELL_ANCHOR])
+            landscapeSellAnchor = deserializeSingleRect(prefs[Keys.LANDSCAPE_SELL_ANCHOR]),
+            marketMode = marketMode
         )
     }
 
@@ -157,6 +164,10 @@ class ApexPreferencesRepository(private val context: Context) {
 
     suspend fun updateNewsBlackout(active: Boolean) {
         context.apexPrefsDataStore.edit { it[Keys.NEWS_BLACKOUT] = active }
+    }
+
+    suspend fun updateMarketMode(mode: MarketMode) {
+        context.apexPrefsDataStore.edit { it[Keys.MARKET_MODE] = mode.name }
     }
 
     suspend fun updateUtcSessionHours(startHour: Int, endHour: Int) {

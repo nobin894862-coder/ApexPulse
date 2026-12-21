@@ -62,6 +62,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.domain.LiveScannerState
+import com.example.domain.MarketMode
 import com.example.domain.RiskStatus
 import com.example.domain.ScannerSettings
 import com.example.domain.SignalType
@@ -104,7 +105,8 @@ fun ScannerScreen(
     onStopScanner: () -> Unit,
     onOpenCalibration: () -> Unit,
     onSelectWorkflowStage: (WorkflowStage) -> Unit,
-    onToggleTickRecorder: (Boolean) -> Unit
+    onToggleTickRecorder: (Boolean) -> Unit,
+    onSelectMarketMode: (MarketMode) -> Unit
 ) {
     val pulseTransition = rememberInfiniteTransition(label = "scanner_pulse")
     val pulseAlpha by pulseTransition.animateFloat(
@@ -191,6 +193,16 @@ fun ScannerScreen(
                         }
                     }
                 }
+            }
+
+            // Hard Manual Market Mode Override (AUTO / OTC / REAL)
+            item {
+                MarketModeSelectorCard(
+                    selectedMode = settings.marketMode,
+                    effectiveIsOtc = liveState.isOtc,
+                    isNewsBlackoutActive = settings.isNewsBlackoutActive,
+                    onSelectMode = onSelectMarketMode
+                )
             }
 
             // Hero Signal Telemetry Card with subtle atmospheric glow

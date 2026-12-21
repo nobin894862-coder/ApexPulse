@@ -19,6 +19,7 @@ import androidx.core.content.res.ResourcesCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.domain.LiveScannerState
+import com.example.domain.MarketMode
 import com.example.domain.RiskStatus
 import com.example.domain.SignalType
 import com.example.domain.WorkflowStage
@@ -59,6 +60,9 @@ class FloatingBubbleController(private val context: Context) {
     private var stageHtfBtn: TextView? = null
     private var stageM5Btn: TextView? = null
     private var stageM1Btn: TextView? = null
+    private var modeAutoBtn: TextView? = null
+    private var modeOtcBtn: TextView? = null
+    private var modeRealBtn: TextView? = null
 
     private var isShown = false
     private var lastRenderedState: LiveScannerState = LiveScannerState()
@@ -267,6 +271,32 @@ class FloatingBubbleController(private val context: Context) {
             stageHtfBtn = htf
             stageM5Btn = m5
             stageM1Btn = m1
+
+            // Hard Manual Market Mode Override row (AUTO | OTC | REAL)
+            val modeRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(6) }
+            }
+            val autoBtn = createChipButton("AUTO") {
+                ScannerSessionHub.onMarketModeChanged?.invoke(MarketMode.AUTO)
+            }
+            val otcBtn = createChipButton("OTC") {
+                ScannerSessionHub.onMarketModeChanged?.invoke(MarketMode.OTC)
+            }
+            val realBtn = createChipButton("REAL") {
+                ScannerSessionHub.onMarketModeChanged?.invoke(MarketMode.REAL)
+            }
+            modeRow.addView(autoBtn, LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(4) })
+            modeRow.addView(otcBtn, LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(4) })
+            modeRow.addView(realBtn, LinearLayout.LayoutParams(0, dp(48), 1f))
+            addView(modeRow)
+
+            modeAutoBtn = autoBtn
+            modeOtcBtn = otcBtn
+            modeRealBtn = realBtn
 
             // Guard & Latency rows
             val latencyTv = TextView(context).apply {
@@ -501,6 +531,31 @@ class FloatingBubbleController(private val context: Context) {
         updateStageChip(stageHtfBtn, state.activeWorkflowStage == WorkflowStage.HTF_15M_1H)
         updateStageChip(stageM5Btn, state.activeWorkflowStage == WorkflowStage.M5)
         updateStageChip(stageM1Btn, state.activeWorkflowStage == WorkflowStage.M1)
+
+        updateModeChip(modeAutoBtn, state.marketMode == MarketMode.AUTO, "#003844", "#00E5FF")
+        updateModeChip(modeOtcBtn, state.marketMode == MarketMode.OTC, "#3B2705", "#F59E0B")
+        updateModeChip(modeRealBtn, state.marketMode == MarketMode.REAL, "#063727", "#10B981")
+    }
+
+    private fun updateModeChip(view: TextView?, active: Boolean, activeBgHex: String, activeFgHex: String) {
+        view ?: return
+        if (active) {
+            view.setTextColor(Color.parseColor(activeFgHex))
+            view.background = createRoundedBackground(
+                Color.parseColor(activeBgHex),
+                Color.parseColor(activeFgHex),
+                dp(10),
+                dp(1)
+            )
+        } else {
+            view.setTextColor(Color.parseColor("#94A3B8"))
+            view.background = createRoundedBackground(
+                Color.parseColor("#111B24"),
+                Color.parseColor("#1E2C3A"),
+                dp(10),
+                dp(1)
+            )
+        }
     }
 
     private fun updateStageChip(view: TextView?, active: Boolean) {

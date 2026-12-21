@@ -37,6 +37,8 @@ import com.example.data.local.TradeResultEntity
 import com.example.data.prefs.ApexPreferencesRepository
 import com.example.data.repository.ApexDataRepository
 import com.example.domain.CropZone
+import com.example.domain.MarketMode
+import com.example.domain.MarketModeResolver
 import com.example.domain.NormalizedRect
 import com.example.domain.ScannerSettings
 import com.example.domain.SignalType
@@ -210,14 +212,36 @@ class ApexScannerService : Service() {
         ScannerSessionHub.onQuickPeekRequested = {
             mainHandler.post { triggerQuickPeek() }
         }
+        ScannerSessionHub.onMarketModeChanged = { mode ->
+            latestSettings = latestSettings.copy(marketMode = mode)
+            serviceScope.launch {
+                prefsRepo.updateMarketMode(mode)
+            }
+            ScannerSessionHub.update {
+                val effectiveOtc = MarketModeResolver.resolveIsOtc(mode, null, it.isOtc)
+                it.copy(
+                    marketMode = mode,
+                    isOtc = effectiveOtc,
+                    pair = MarketModeResolver.normalizePairLabel(it.pair, mode),
+                    newsBlackoutBypassedForOtc = latestSettings.isNewsBlackoutActive &&
+                        MarketModeResolver.shouldBypassNewsBlackout(mode, effectiveOtc)
+                )
+            }
+        }
 
         settingsJob = serviceScope.launch {
             prefsRepo.settings.collect { settings ->
                 latestSettings = settings
                 ScannerSessionHub.update {
+                    val effectiveOtc = MarketModeResolver.resolveIsOtc(settings.marketMode, null, it.isOtc)
                     it.copy(
                         activeWorkflowStage = settings.activeWorkflowStage,
-                        tickRecorderEnabled = settings.tickRecorderEnabled
+                        tickRecorderEnabled = settings.tickRecorderEnabled,
+                        marketMode = settings.marketMode,
+                        isOtc = effectiveOtc,
+                        pair = MarketModeResolver.normalizePairLabel(it.pair, settings.marketMode),
+                        newsBlackoutBypassedForOtc = settings.isNewsBlackoutActive &&
+                            MarketModeResolver.shouldBypassNewsBlackout(settings.marketMode, effectiveOtc)
                     )
                 }
             }
@@ -535,19 +559,25 @@ class ApexScannerService : Service() {
                 val parsedPayout = PriceSanityParser.parsePayoutPercent(rawPayout)
                 val parsedTimer = PriceSanityParser.parseTimerSeconds(rawTimer)
                 val parsedPair = PriceSanityParser.parsePair(rawPair)
-
                 val priceLabel = when (parsedPrice) {
                     is PriceParseResult.Valid -> parsedPrice.rawFormatted
                     is PriceParseResult.Rejected -> "ERR(${parsedPrice.reason})"
                 }
-                val pairLabel = parsedPair?.first ?: "--"
+                val rawPairLabel = parsedPair?.first ?: "--"
+                val pairLabel = MarketModeResolver.normalizePairLabel(rawPairLabel, settings.marketMode)
+                val effectiveIsOtc = MarketModeResolver.resolveIsOtc(
+                    mode = settings.marketMode,
+                    ocrIsOtc = parsedPair?.second,
+                    prevIsOtc = ScannerSessionHub.state.value.isOtc
+                )
+                val marketTag = if (effectiveIsOtc) "OTC" else "REAL"
                 val payoutLabel = parsedPayout?.let { "$it%" } ?: "--"
                 val timerLabel = parsedTimer?.let { "${it}s" } ?: "--"
                 val modeTag = if (isLandscape) "LAND" else "PORT"
                 val anchorTag = if (anchor.isOnChart) "OK" else "NOT_ON_CHART"
                 val ok = anchor.isOnChart && parsedPrice is PriceParseResult.Valid
 
-                "[$modeTag] Pair:$pairLabel | Pay:$payoutLabel | T:$timerLabel\nPrice:$priceLabel | Mask:${maskResult.maskMode.shortLabel} | Anchor:$anchorTag" to ok
+                "[$modeTag|$marketTag] Pair:$pairLabel | Pay:$payoutLabel | T:$timerLabel\nPrice:$priceLabel | Mask:${maskResult.maskMode.shortLabel} | Anchor:$anchorTag" to ok
             } catch (e: Exception) {
                 "OCR ত্রুটি: ${e.message ?: "unknown"}" to false
             } finally {
@@ -758,8 +788,13 @@ class ApexScannerService : Service() {
         val parsedPayout = PriceSanityParser.parsePayoutPercent(rawPayout) ?: prevState.payoutPercent
         val parsedTimer = PriceSanityParser.parseTimerSeconds(rawTimer) ?: prevState.candleSecondsRemaining
         val parsedPair = PriceSanityParser.parsePair(rawPair)
-        val pairName = parsedPair?.first ?: prevState.pair
-        val isOtc = parsedPair?.second ?: prevState.isOtc
+        val isOtc = MarketModeResolver.resolveIsOtc(
+            mode = settings.marketMode,
+            ocrIsOtc = parsedPair?.second,
+            prevIsOtc = prevState.isOtc
+        )
+        val basePair = parsedPair?.first ?: prevState.pair
+        val pairName = MarketModeResolver.normalizePairLabel(basePair, settings.marketMode)
         consensusVoter.syncPair(pairName)
 
         var validPrice = prevState.lastValidPrice
@@ -1073,7 +1108,9 @@ class ApexScannerService : Service() {
                 consensusState = consensusStateLabel,
                 lockedDecimals = consensusVoter.currentLockedDecimals(),
                 lastOcrLockReason = ocrLockReason,
-                newsBlackoutBypassedForOtc = settings.isNewsBlackoutActive && isOtc,
+                marketMode = settings.marketMode,
+                newsBlackoutBypassedForOtc = settings.isNewsBlackoutActive &&
+                    MarketModeResolver.shouldBypassNewsBlackout(settings.marketMode, isOtc),
                 health = ScannerSessionHub.diagnosticsTracker.snapshot(
                     isServiceRunning = it.isServiceRunning,
                     isOnChart = true,

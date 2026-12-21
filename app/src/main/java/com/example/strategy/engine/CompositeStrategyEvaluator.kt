@@ -103,7 +103,8 @@ class CompositeStrategyEvaluator {
             indicators = indicators,
             nowWallMs = nowWallMs,
             closedCandleCount = validClosed.size,
-            isOtc = isOtc
+            isOtc = isOtc,
+            marketMode = settings.marketMode
         )
 
         if (filterDecision is FilterDecision.Rejected) {

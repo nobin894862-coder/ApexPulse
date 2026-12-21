@@ -870,3 +870,101 @@ private fun CompactCounterTile(
         }
     }
 }
+
+@Composable
+fun MarketModeSelectorCard(
+    selectedMode: com.example.domain.MarketMode,
+    effectiveIsOtc: Boolean,
+    isNewsBlackoutActive: Boolean,
+    onSelectMode: (com.example.domain.MarketMode) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val activeAccent = when (selectedMode) {
+        com.example.domain.MarketMode.AUTO -> CyanPulse
+        com.example.domain.MarketMode.OTC -> AmberWarn
+        com.example.domain.MarketMode.REAL -> EmeraldBull
+    }
+    val statusText = when {
+        selectedMode == com.example.domain.MarketMode.OTC && isNewsBlackoutActive ->
+            "হার্ড OTC সক্রিয় • নিউজ ব্ল্যাকআউট ও স্প্রেড বাইপাসড"
+        selectedMode == com.example.domain.MarketMode.OTC ->
+            "হার্ড OTC সক্রিয় • OCR লেবেল উপেক্ষা করা হচ্ছে"
+        selectedMode == com.example.domain.MarketMode.REAL && isNewsBlackoutActive ->
+            "হার্ড REAL সক্রিয় • নিউজ ব্ল্যাকআউট ও স্প্রেড ফিল্টার চালু"
+        selectedMode == com.example.domain.MarketMode.REAL ->
+            "হার্ড REAL সক্রিয় • OCR লেবেল উপেক্ষা করা হচ্ছে"
+        effectiveIsOtc ->
+            "অটো মোড • OCR শনাক্ত: OTC"
+        else ->
+            "অটো মোড • OCR শনাক্ত: REAL"
+    }
+
+    ObsidianCard(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("market_mode_selector_card"),
+        borderColor = activeAccent.copy(alpha = 0.45f)
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "মার্কেট মোড ওভাররাইড (Market Mode)",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = InkPrimary
+                )
+                Text(
+                    text = selectedMode.label,
+                    style = MonoTextStyles.microMetric,
+                    color = activeAccent
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                com.example.domain.MarketMode.entries.forEach { mode ->
+                    val isSelected = mode == selectedMode
+                    val (bg, fg, border) = when {
+                        !isSelected -> Triple(ObsidianSurfaceHigh, InkSecondary, ObsidianOutline)
+                        mode == com.example.domain.MarketMode.AUTO -> Triple(CyanPulseDim, CyanPulse, CyanPulse)
+                        mode == com.example.domain.MarketMode.OTC -> Triple(AmberWarnDim, AmberWarn, AmberWarn)
+                        else -> Triple(EmeraldBullDim, EmeraldBull, EmeraldBull)
+                    }
+                    Surface(
+                        onClick = { onSelectMode(mode) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("market_mode_${mode.name.lowercase()}_button"),
+                        shape = RoundedCornerShape(10.dp),
+                        color = bg,
+                        border = BorderStroke(1.dp, border)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = mode.label,
+                                style = MonoTextStyles.compactMetric.copy(
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                ),
+                                color = fg,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+            Text(
+                text = statusText,
+                style = MaterialTheme.typography.bodySmall,
+                color = activeAccent
+            )
+        }
+    }
+}

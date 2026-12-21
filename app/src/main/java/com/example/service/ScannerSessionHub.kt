@@ -1,6 +1,7 @@
 package com.example.service
 
 import com.example.domain.LiveScannerState
+import com.example.domain.MarketMode
 import com.example.domain.SignalType
 import com.example.domain.WorkflowStage
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -28,6 +29,7 @@ object ScannerSessionHub {
     var onMenuExpandedChanged: ((Boolean) -> Unit)? = null
     var onStartLiveCalibrationRequested: (() -> Unit)? = null
     var onQuickPeekRequested: (() -> Unit)? = null
+    var onMarketModeChanged: ((MarketMode) -> Unit)? = null
 
     fun update(transform: (LiveScannerState) -> LiveScannerState) {
         _state.update(transform)

@@ -84,6 +84,55 @@ object DefaultCropPresets {
     )
 }
 
+enum class MarketMode(val label: String, val bengaliLabel: String) {
+    AUTO("AUTO", "অটো (OCR)"),
+    OTC("OTC", "OTC (হার্ড)"),
+    REAL("REAL", "REAL (হার্ড)")
+}
+
+/**
+ * Pure Kotlin resolver strictly enforcing Hard Manual Market Mode Override.
+ * When OTC or REAL is selected, OCR's market-type label is completely ignored.
+ */
+object MarketModeResolver {
+    private val otcSuffixRegex = Regex("""\s*\(?OTC\)?\s*$""", RegexOption.IGNORE_CASE)
+
+    fun resolveIsOtc(
+        mode: MarketMode,
+        ocrIsOtc: Boolean?,
+        prevIsOtc: Boolean
+    ): Boolean = when (mode) {
+        MarketMode.OTC -> true
+        MarketMode.REAL -> false
+        MarketMode.AUTO -> ocrIsOtc ?: prevIsOtc
+    }
+
+    /**
+     * Prevents contradictory pair labels when a manual override is active
+     * (e.g., never logs "EUR/USD OTC" while MarketMode.REAL is enforced).
+     */
+    fun normalizePairLabel(rawPair: String, mode: MarketMode): String {
+        val trimmed = rawPair.trim()
+        if (trimmed.isEmpty() || trimmed == "--") return trimmed.ifEmpty { "--" }
+        return when (mode) {
+            MarketMode.AUTO -> trimmed
+            MarketMode.REAL -> trimmed.replace(otcSuffixRegex, "").trim().ifEmpty { trimmed }
+            MarketMode.OTC -> {
+                val base = trimmed.replace(otcSuffixRegex, "").trim()
+                if (base.isEmpty()) trimmed else "$base OTC"
+            }
+        }
+    }
+
+    fun shouldBypassNewsBlackout(mode: MarketMode, effectiveIsOtc: Boolean): Boolean {
+        return mode == MarketMode.OTC || (mode == MarketMode.AUTO && effectiveIsOtc)
+    }
+
+    fun shouldBypassSpreadCheck(mode: MarketMode, effectiveIsOtc: Boolean): Boolean {
+        return mode == MarketMode.OTC || (mode == MarketMode.AUTO && effectiveIsOtc)
+    }
+}
+
 data class ScannerSettings(
     val minPayoutPercent: Int = 85,
     val maxConsecutiveLosses: Int = 3,
@@ -116,7 +165,9 @@ data class ScannerSettings(
     val portraitBuyAnchor: NormalizedRect? = null,
     val portraitSellAnchor: NormalizedRect? = null,
     val landscapeBuyAnchor: NormalizedRect? = null,
-    val landscapeSellAnchor: NormalizedRect? = null
+    val landscapeSellAnchor: NormalizedRect? = null,
+    // Hard Manual Market Mode Override (AUTO / OTC / REAL)
+    val marketMode: MarketMode = MarketMode.AUTO
 )
 
 data class LiveScannerState(
@@ -129,6 +180,7 @@ data class LiveScannerState(
     val signalReason: String = "স্ক্যান শুরু হয়নি",
     val pair: String = "--",
     val isOtc: Boolean = true,
+    val marketMode: MarketMode = MarketMode.AUTO,
     val lastValidPrice: Double? = null,
     val payoutPercent: Int? = null,
     val candleSecondsRemaining: Int = 60,

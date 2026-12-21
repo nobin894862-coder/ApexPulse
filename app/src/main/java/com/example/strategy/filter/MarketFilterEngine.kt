@@ -1,5 +1,7 @@
 package com.example.strategy.filter
 
+import com.example.domain.MarketMode
+import com.example.domain.MarketModeResolver
 import com.example.strategy.model.FilterDecision
 import com.example.strategy.model.IndicatorSnapshot
 import java.util.Calendar
@@ -51,10 +53,20 @@ class MarketFilterEngine(
         indicators: IndicatorSnapshot?,
         nowWallMs: Long,
         closedCandleCount: Int = MIN_CLOSED_CANDLES_FOR_ATR,
-        isOtc: Boolean = false
+        isOtc: Boolean = false,
+        marketMode: MarketMode = MarketMode.AUTO
     ): FilterDecision {
-        // Quotex OTC markets are synthetic and unaffected by real-world economic news calendars
-        if (config.isNewsBlackoutActive && !isOtc) {
+        val effectiveIsOtc = MarketModeResolver.resolveIsOtc(
+            mode = marketMode,
+            ocrIsOtc = isOtc,
+            prevIsOtc = isOtc
+        )
+        val bypassNews = MarketModeResolver.shouldBypassNewsBlackout(marketMode, effectiveIsOtc)
+        val bypassSpread = MarketModeResolver.shouldBypassSpreadCheck(marketMode, effectiveIsOtc)
+
+        // When OTC is active (manual OTC or AUTO->OTC), completely bypass News Blackout checks.
+        // When REAL is active, enforce normal news blackout checks.
+        if (config.isNewsBlackoutActive && !bypassNews) {
             return FilterDecision.Rejected(
                 code = "NEWS_BLACKOUT",
                 reason = "High-impact news blackout is active."
@@ -76,8 +88,8 @@ class MarketFilterEngine(
             )
         }
 
-        // Optional manual spread check (bypassed when Quotex OCR provides no spread)
-        if (optionalSpreadBps != null && optionalSpreadBps.isFinite() && optionalSpreadBps > 0.0) {
+        // Bypass manual spread guard on synthetic OTC markets; enforce strictly on REAL markets
+        if (!bypassSpread && optionalSpreadBps != null && optionalSpreadBps.isFinite() && optionalSpreadBps > 0.0) {
             if (optionalSpreadBps > config.maxSpreadBps) {
                 return FilterDecision.Rejected(
                     code = "SPREAD_TOO_WIDE",

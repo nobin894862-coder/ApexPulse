@@ -60,6 +60,7 @@ import com.example.R
 import com.example.data.local.FilterAuditLogEntity
 import com.example.data.local.OcrErrorLogEntity
 import com.example.domain.LiveScannerState
+import com.example.domain.MarketMode
 import com.example.domain.ScannerSettings
 import com.example.storage.recovery.RecoverySnapshot
 import com.example.strategy.filter.MarketFilterEngine
@@ -119,7 +120,8 @@ fun GuardsScreen(
     onExportBackupJson: () -> Unit,
     liveState: LiveScannerState,
     onToggleFaultTest: (Boolean) -> Unit,
-    onResetAndResumeDiagnostics: () -> Unit
+    onResetAndResumeDiagnostics: () -> Unit,
+    onSelectMarketMode: (MarketMode) -> Unit
 ) {
     var confirmClearType by remember { mutableStateOf<String?>(null) }
     var optionalSpreadText by remember(settings.optionalSpreadBps) {
@@ -158,6 +160,16 @@ fun GuardsScreen(
                 SystemHealthDiagnosticsCard(
                     liveState = liveState,
                     settings = settings
+                )
+            }
+
+            // Hard Manual Market Mode Override (AUTO / OTC / REAL)
+            item {
+                MarketModeSelectorCard(
+                    selectedMode = settings.marketMode,
+                    effectiveIsOtc = liveState.isOtc,
+                    isNewsBlackoutActive = settings.isNewsBlackoutActive,
+                    onSelectMode = onSelectMarketMode
                 )
             }
 

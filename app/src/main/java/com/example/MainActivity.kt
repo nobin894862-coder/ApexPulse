@@ -444,7 +444,8 @@ private fun ApexPulseApp(
                                     navController.navigate(MainActivity.ROUTE_CALIBRATION)
                                 },
                                 onSelectWorkflowStage = { viewModel.updateWorkflowStage(it) },
-                                onToggleTickRecorder = { viewModel.updateTickRecorder(it) }
+                                onToggleTickRecorder = { viewModel.updateTickRecorder(it) },
+                                onSelectMarketMode = { viewModel.updateMarketMode(it) }
                             )
                         }
 
@@ -519,7 +520,8 @@ private fun ApexPulseApp(
                                 },
                                 liveState = liveState,
                                 onToggleFaultTest = viewModel::toggleFaultTest,
-                                onResetAndResumeDiagnostics = viewModel::resetDiagnosticsAndResume
+                                onResetAndResumeDiagnostics = viewModel::resetDiagnosticsAndResume,
+                                onSelectMarketMode = viewModel::updateMarketMode
                             )
                         }
 

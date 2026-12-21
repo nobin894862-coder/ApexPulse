@@ -299,8 +299,40 @@ class ApexViewModel(application: Application) : AndroidViewModel(application) {
     fun updateNewsBlackout(active: Boolean) {
         viewModelScope.launch {
             prefsRepo.updateNewsBlackout(active)
+            val currentMode = settings.value.marketMode
             ScannerSessionHub.update {
-                it.copy(newsBlackoutBypassedForOtc = active && it.isOtc)
+                val effectiveOtc = com.example.domain.MarketModeResolver.resolveIsOtc(
+                    mode = currentMode,
+                    ocrIsOtc = null,
+                    prevIsOtc = it.isOtc
+                )
+                it.copy(
+                    isOtc = effectiveOtc,
+                    marketMode = currentMode,
+                    newsBlackoutBypassedForOtc = active &&
+                        com.example.domain.MarketModeResolver.shouldBypassNewsBlackout(currentMode, effectiveOtc)
+                )
+            }
+        }
+    }
+
+    fun updateMarketMode(mode: com.example.domain.MarketMode) {
+        viewModelScope.launch {
+            prefsRepo.updateMarketMode(mode)
+            val blackoutActive = settings.value.isNewsBlackoutActive
+            ScannerSessionHub.update {
+                val effectiveOtc = com.example.domain.MarketModeResolver.resolveIsOtc(
+                    mode = mode,
+                    ocrIsOtc = null,
+                    prevIsOtc = it.isOtc
+                )
+                it.copy(
+                    marketMode = mode,
+                    isOtc = effectiveOtc,
+                    pair = com.example.domain.MarketModeResolver.normalizePairLabel(it.pair, mode),
+                    newsBlackoutBypassedForOtc = blackoutActive &&
+                        com.example.domain.MarketModeResolver.shouldBypassNewsBlackout(mode, effectiveOtc)
+                )
             }
         }
     }
