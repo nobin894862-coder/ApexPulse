@@ -39,16 +39,37 @@ jobs:
       - name: Verify Android SDK license
         run: yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null 2>&1 || true
 
-      - name: Restore persistent debug keystore
+      - name: Restore cached debug keystore
+        uses: actions/cache@v4
+        with:
+          path: debug.keystore
+          key: apexpulse-debug-keystore-v1
+
+      - name: Ensure persistent debug keystore
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
           if [ -f debug.keystore.base64 ]; then
-            echo "Restoring persistent project keystore from debug.keystore.base64..."
+            echo "Decoding keystore from debug.keystore.base64..."
             tr -d '\r\n ' < debug.keystore.base64 | base64 --decode > debug.keystore
-            keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey | head -n 5
+          elif [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
+            echo "Decoding keystore from DEBUG_KEYSTORE_BASE64 secret..."
+            printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > debug.keystore
+          elif [ -f debug.keystore ]; then
+            echo "Reusing cached persistent debug.keystore."
           else
-            echo "::error::debug.keystore.base64 is missing! Refusing to generate a mismatched random keystore."
-            exit 1
+            echo "Generating new persistent debug.keystore (will be cached for future builds)..."
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
           fi
+          keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -E "Alias|SHA256|Valid"
 
       - name: Build Debug APK
         run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
@@ -76,7 +97,8 @@ jobs:
           tag_name: latest
           name: ApexPulse Latest Debug APK
           body: |
-            Direct installable ApexPulse APK signed with the persistent project keystore (SHA-256 consistent across updates).
-            If you previously installed an older APK from an earlier workflow run, uninstall it once before installing this release; all future updates will install seamlessly in place.
+            Direct installable ApexPulse APK (`com.aistudio.apexpulse.qtxlab`).
+            Signed with a persistent cached debug keystore so future updates install cleanly in place.
+            If an older APK with a different signature is installed on your phone, uninstall it once before installing this release.
           files: app/build/outputs/apk/debug/app-debug.apk
           make_latest: true
