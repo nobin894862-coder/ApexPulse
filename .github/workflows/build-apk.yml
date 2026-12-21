@@ -39,28 +39,44 @@ jobs:
       - name: Verify Android SDK license
         run: yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null 2>&1 || true
 
-      - name: Generate debug keystore if missing
+      - name: Restore persistent debug keystore
         run: |
-          if [ ! -f debug.keystore ]; then
-            keytool -genkeypair -v \
-              -keystore debug.keystore \
-              -storepass android \
-              -alias androiddebugkey \
-              -keypass android \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
+          if [ -f debug.keystore.base64 ]; then
+            echo "Restoring persistent project keystore from debug.keystore.base64..."
+            tr -d '\r\n ' < debug.keystore.base64 | base64 --decode > debug.keystore
+            keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey | head -n 5
+          else
+            echo "::error::debug.keystore.base64 is missing! Refusing to generate a mismatched random keystore."
+            exit 1
           fi
 
       - name: Build Debug APK
-        run: ./gradlew assembleDebug --no-daemon --stacktrace
+        run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
+
+      - name: Verify APK signature and installability
+        run: |
+          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
+          BUILD_TOOLS=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -n 1)
+          echo "Using build-tools: $BUILD_TOOLS"
+          "$BUILD_TOOLS/zipalign" -c -p 4 "$APK_PATH"
+          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$APK_PATH"
+          "$BUILD_TOOLS/aapt2" dump badging "$APK_PATH" | head -n 10
+
+      - name: Upload Debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ApexPulse-Debug-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Publish APK to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
           name: ApexPulse Latest Debug APK
-          body: Direct debug APK download for ApexPulse (no ZIP extraction required).
-          files: app/build/outputs/apk/debug/*.apk
+          body: |
+            Direct installable ApexPulse APK signed with the persistent project keystore (SHA-256 consistent across updates).
+            If you previously installed an older APK from an earlier workflow run, uninstall it once before installing this release; all future updates will install seamlessly in place.
+          files: app/build/outputs/apk/debug/app-debug.apk
           make_latest: true
