@@ -30,8 +30,14 @@ import com.example.engine.PriceSanityParser
 import com.example.engine.QuotexAnchorDetector
 import com.example.engine.SplitComparison
 import com.example.alerts.ApexAlertDispatcher
+import com.example.alerts.WebhookAlertDispatcher
+import com.example.alerts.WebhookDeliveryResult
+import com.example.domain.StakeMode
 import com.example.engine.StatsCalculator
 import com.example.execution.backtest.BacktestRunner
+import com.example.execution.backtest.MonteCarloConfig
+import com.example.execution.backtest.MonteCarloResult
+import com.example.execution.backtest.MonteCarloSimulator
 import com.example.execution.guard.ExecutionGuard
 import com.example.execution.model.BacktestConfig
 import com.example.execution.model.BacktestMetrics
@@ -61,7 +67,8 @@ data class MarketLabUiState(
     val tradesDesc: List<TradeResultEntity> = emptyList(),
     val hypotheticalWaitDesc: List<TradeResultEntity> = emptyList(),
     val stats: MarketStats = StatsCalculator.calculate(emptyList()),
-    val split: SplitComparison = StatsCalculator.chronologicalSplit(emptyList())
+    val split: SplitComparison = StatsCalculator.chronologicalSplit(emptyList()),
+    val equityCurvePoints: List<Double> = emptyList()
 )
 
 data class CalibrationOcrPreview(
@@ -134,6 +141,15 @@ class ApexViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _backtestMessage = MutableStateFlow<String?>(null)
     val backtestMessage: StateFlow<String?> = _backtestMessage.asStateFlow()
+
+    private val _monteCarloResult = MutableStateFlow<MonteCarloResult?>(null)
+    val monteCarloResult: StateFlow<MonteCarloResult?> = _monteCarloResult.asStateFlow()
+
+    private val _webhookTestStatus = MutableStateFlow<String?>(null)
+    val webhookTestStatus: StateFlow<String?> = _webhookTestStatus.asStateFlow()
+
+    private val _isWebhookTesting = MutableStateFlow(false)
+    val isWebhookTesting: StateFlow<Boolean> = _isWebhookTesting.asStateFlow()
 
     private val _portraitSampleBitmap = MutableStateFlow<Bitmap?>(null)
     val portraitSampleBitmap: StateFlow<Bitmap?> = _portraitSampleBitmap.asStateFlow()
@@ -220,7 +236,8 @@ class ApexViewModel(application: Application) : AndroidViewModel(application) {
             tradesDesc = activeAsc.sortedByDescending { it.timestampMs },
             hypotheticalWaitDesc = activeWait,
             stats = StatsCalculator.calculate(activeAsc, minPayout.toDouble()),
-            split = StatsCalculator.chronologicalSplit(activeAsc, minPayout.toDouble())
+            split = StatsCalculator.chronologicalSplit(activeAsc, minPayout.toDouble()),
+            equityCurvePoints = StatsCalculator.computeEquityCurvePoints(activeAsc)
         )
     }.stateIn(
         scope = viewModelScope,
@@ -234,6 +251,24 @@ class ApexViewModel(application: Application) : AndroidViewModel(application) {
             if (item.isHypotheticalWait) continue
             if (item.result == "PENDING" || item.result == "DRAW" || item.result == "VOID") continue
             if (item.result == "LOSS") {
+                streak++
+            } else {
+                break
+            }
+        }
+        streak
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = 0
+    )
+
+    val consecutiveWins: StateFlow<Int> = dataRepo.allTrades.map { list ->
+        var streak = 0
+        for (item in list) {
+            if (item.isHypotheticalWait) continue
+            if (item.result == "PENDING" || item.result == "DRAW" || item.result == "VOID") continue
+            if (item.result == "WIN") {
                 streak++
             } else {
                 break
@@ -334,6 +369,12 @@ class ApexViewModel(application: Application) : AndroidViewModel(application) {
                         com.example.domain.MarketModeResolver.shouldBypassNewsBlackout(mode, effectiveOtc)
                 )
             }
+        }
+    }
+
+    fun updateAppLanguage(lang: com.example.data.prefs.AppLanguage) {
+        viewModelScope.launch {
+            prefsRepo.updateAppLanguage(lang)
         }
     }
 
@@ -482,6 +523,81 @@ class ApexViewModel(application: Application) : AndroidViewModel(application) {
 
     fun sendTestAlert() {
         alertDispatcher.sendTestAlert()
+    }
+
+    fun updateStakeConfig(
+        mode: StakeMode? = null,
+        balance: Double? = null,
+        baseAmount: Double? = null,
+        riskPercent: Double? = null,
+        multiplier: Double? = null,
+        maxSteps: Int? = null
+    ) {
+        viewModelScope.launch {
+            prefsRepo.updateStakeConfig(
+                mode = mode,
+                balance = balance,
+                baseAmount = baseAmount,
+                riskPercent = riskPercent,
+                multiplier = multiplier,
+                maxSteps = maxSteps
+            )
+        }
+    }
+
+    fun updateWebhookConfig(
+        enabled: Boolean? = null,
+        telegramBotToken: String? = null,
+        telegramChatId: String? = null,
+        customWebhookUrl: String? = null
+    ) {
+        viewModelScope.launch {
+            prefsRepo.updateWebhookConfig(
+                enabled = enabled,
+                telegramBotToken = telegramBotToken,
+                telegramChatId = telegramChatId,
+                customWebhookUrl = customWebhookUrl
+            )
+        }
+    }
+
+    fun sendTestWebhook() {
+        if (_isWebhookTesting.value) return
+        viewModelScope.launch {
+            _isWebhookTesting.value = true
+            _webhookTestStatus.value = null
+            try {
+                val snap = prefsRepo.settings.first()
+                _webhookTestStatus.value = when (val res = WebhookAlertDispatcher.sendTestWebhook(snap)) {
+                    is WebhookDeliveryResult.Sent -> "OK: ${res.targets.joinToString(", ")}"
+                    is WebhookDeliveryResult.Failed -> "ERR: ${res.reason}"
+                    WebhookDeliveryResult.NotConfigured -> "NOT_CONFIGURED"
+                }
+            } finally {
+                _isWebhookTesting.value = false
+            }
+        }
+    }
+
+    fun runMonteCarloSimulation(
+        initialCapital: Double,
+        stakeFractionPerTrade: Double,
+        winRate: Double,
+        payoutDecimal: Double,
+        tradesPerRun: Int = 100
+    ) {
+        viewModelScope.launch(Dispatchers.Default) {
+            val result = MonteCarloSimulator.run(
+                MonteCarloConfig(
+                    initialCapital = initialCapital,
+                    stakeFractionPerTrade = stakeFractionPerTrade,
+                    winRate = winRate,
+                    payoutDecimal = payoutDecimal,
+                    tradesPerRun = tradesPerRun
+                )
+            )
+            _monteCarloResult.value = result
+        }
     }
 
     fun updateBacktestConfig(config: BacktestConfig) {

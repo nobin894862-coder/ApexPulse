@@ -61,6 +61,7 @@ import com.example.domain.TradeMode
 import com.example.engine.MarketStats
 import com.example.engine.StatisticalVerdict
 import com.example.engine.StatsCalculator
+import com.example.execution.backtest.MonteCarloResult
 import com.example.execution.model.BacktestConfig
 import com.example.execution.model.BacktestMetrics
 import com.example.strategy.model.Timeframe
@@ -70,6 +71,7 @@ import com.example.ui.components.ObsidianCard
 import com.example.ui.components.WilsonIntervalBar
 import com.example.ui.components.formatPercent
 import com.example.ui.components.formatPrice
+import com.example.ui.i18n.tr
 import com.example.ui.theme.AmberWarn
 import com.example.ui.theme.AmberWarnDim
 import com.example.ui.theme.CrimsonBear
@@ -117,7 +119,9 @@ fun ResultsScreen(
     isBacktestRunning: Boolean,
     backtestMessage: String?,
     onUpdateBacktestConfig: (BacktestConfig) -> Unit,
-    onRunBacktest: (Timeframe) -> Unit
+    onRunBacktest: (Timeframe) -> Unit,
+    monteCarloResult: MonteCarloResult?,
+    onRunMonteCarlo: (initialCapital: Double, stakeFraction: Double, winRate: Double, payoutDecimal: Double) -> Unit
 ) {
     var showBacktestTab by remember { mutableStateOf(false) }
     var selectedBacktestTimeframe by remember { mutableStateOf(Timeframe.M1) }
@@ -158,15 +162,15 @@ fun ResultsScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "ফলাফল ও ব্যাকটেস্ট ল্যাব",
+                            text = tr("ফলাফল ও ব্যাকটেস্ট ল্যাব", "Results & Backtest Lab"),
                             style = MaterialTheme.typography.headlineMedium,
                             color = MaterialTheme.colorScheme.onBackground
                         )
                         Text(
                             text = if (showBacktestTab) {
-                                "ক্লোজড ক্যান্ডেল রিপ্লে • স্লিপেজ ও ফি সহ"
+                                tr("ক্লোজড ক্যান্ডেল রিপ্লে • স্লিপেজ ও ফি সহ", "Closed Candle Replay • Slippage & Fees")
                             } else {
-                                "OTC এবং REAL আলাদাভাবে সংরক্ষিত (Room DB)"
+                                tr("OTC এবং REAL আলাদাভাবে সংরক্ষিত (Room DB)", "OTC and REAL tracked separately (Room DB)")
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = InkSecondary
@@ -200,7 +204,7 @@ fun ResultsScreen(
                         onClick = { showBacktestTab = false },
                         label = {
                             Text(
-                                text = "লাইভ ফলাফল",
+                                text = tr("লাইভ ফলাফল", "Live Results"),
                                 modifier = Modifier.fillMaxWidth(),
                                 textAlign = TextAlign.Center
                             )
@@ -227,7 +231,7 @@ fun ResultsScreen(
                         onClick = { showBacktestTab = true },
                         label = {
                             Text(
-                                text = "ব্যাকটেস্ট ইঞ্জিন",
+                                text = tr("ব্যাকটেস্ট ইঞ্জিন", "Backtest Engine"),
                                 modifier = Modifier.fillMaxWidth(),
                                 textAlign = TextAlign.Center
                             )
@@ -418,6 +422,22 @@ fun ResultsScreen(
                 PerformanceEdgeCard(
                     stats = stats,
                     isOtc = labState.isOtc
+                )
+            }
+
+            // Feature E: Live Journal Equity Curve & Monte Carlo 100-Trade Risk Simulator
+            item {
+                JournalEquityCurveCard(
+                    equityPoints = labState.equityCurvePoints,
+                    isOtc = labState.isOtc
+                )
+            }
+            item {
+                MonteCarloRiskCard(
+                    stats = stats,
+                    defaultPayoutPercent = defaultPayoutPercent,
+                    monteCarloResult = monteCarloResult,
+                    onRunSimulation = onRunMonteCarlo
                 )
             }
 

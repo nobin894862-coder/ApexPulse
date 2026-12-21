@@ -59,8 +59,11 @@ import com.example.storage.entity.CandleEntity
 import com.example.storage.entity.TradeJournalEntity
 import com.example.storage.pipeline.AsyncAuditWriter
 import com.example.storage.recovery.StateRecoveryCoordinator
+import com.example.alerts.WebhookAlertDispatcher
+import com.example.engine.SessionHeatmapTracker
 import com.example.strategy.engine.ClosedCandleAggregator
 import com.example.strategy.engine.CompositeStrategyEvaluator
+import com.example.strategy.engine.ConfluenceEngine
 import com.example.strategy.model.FilterDecision
 import com.example.strategy.model.Timeframe
 import java.io.File
@@ -105,6 +108,7 @@ class ApexScannerService : Service() {
     private val signalEngine = SignalEngine()
     private val candleAggregator = ClosedCandleAggregator()
     private val strategyEvaluator = CompositeStrategyEvaluator()
+    private val sessionHeatmapTracker = SessionHeatmapTracker()
 
     private var mediaProjection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
@@ -915,9 +919,10 @@ class ApexScannerService : Service() {
         ScannerSessionHub.diagnosticsTracker.recordAuditWriterStats(totalSaved, totalLost)
         val consecutiveLosses = withContext(Dispatchers.IO) { dataRepo.computeConsecutiveLosses() }
 
-        // Push validated tick into Module 2 ClosedCandleAggregator
+        // Push validated tick into Module 2 ClosedCandleAggregator & Feature C SessionHeatmapTracker
         if (validPrice != null && pairName != "--") {
             candleAggregator.pushTick(pairName, validPrice, nowWallMs)
+            sessionHeatmapTracker.recordTick(nowWallMs)
         }
 
         val activeTimeframe = when (settings.activeWorkflowStage) {
@@ -1055,6 +1060,38 @@ class ApexScannerService : Service() {
             alertDispatcher.sendKillSwitchAlert(eval.reason)
         }
 
+        // Feature B: Multi-Indicator Confluence Matrix
+        val confluence = ConfluenceEngine.evaluate(
+            closedCandles = closedCandles,
+            indicators = mod2?.indicators,
+            latestPrice = validPrice,
+            primarySrSignal = eval.signal
+        )
+
+        // Feature C: Session Volatility & Tick Speed Heatmap
+        val atrRatio = if (validPrice != null && validPrice > 0.0 && mod2?.indicators != null) {
+            mod2.indicators.atr14 / validPrice
+        } else null
+        val sessionSnap = sessionHeatmapTracker.snapshot(
+            nowWallMs = nowWallMs,
+            marketRegime = mod2?.regime?.name ?: prevState.marketRegime,
+            atrRatio = atrRatio,
+            isServiceRunning = true
+        )
+
+        if (finalHasEntry && settings.webhookEnabled) {
+            serviceScope.launch(Dispatchers.IO) {
+                WebhookAlertDispatcher.dispatchSignalIfAllowed(
+                    settings = settings,
+                    pair = pairName,
+                    direction = finalSignal.asciiLabel,
+                    payoutPercent = parsedPayout,
+                    confluencePercent = confluence.scorePercent,
+                    reason = finalReason
+                )
+            }
+        }
+
         // Update top-down bias memory when scanning HTF or 5m stages
         val newHtfBias = if (settings.activeWorkflowStage == WorkflowStage.HTF_15M_1H &&
             (finalSignal == SignalType.UP || finalSignal == SignalType.DOWN)
@@ -1116,7 +1153,21 @@ class ApexScannerService : Service() {
                     isOnChart = true,
                     isStale = finalSignal == SignalType.STALE,
                     isPaused = it.isPaused
-                )
+                ),
+                confluenceScorePercent = confluence.scorePercent,
+                confluenceBias = confluence.bias,
+                confluenceFactors = confluence.factors,
+                bbSqueezeActive = confluence.bbSqueezeActive,
+                bbBandwidth = confluence.bbBandwidth,
+                stochK = confluence.stochK,
+                stochD = confluence.stochD,
+                ticksPerMinute = sessionSnap.ticksPerMinute,
+                ticksPerSecond = sessionSnap.ticksPerSecond,
+                activeTradingSession = sessionSnap.activeTradingSession,
+                sessionVolatilityStatus = sessionSnap.volatilityRegime.name,
+                asianActivityScore = sessionSnap.asianActivityScore,
+                londonActivityScore = sessionSnap.londonActivityScore,
+                newYorkActivityScore = sessionSnap.newYorkActivityScore
             )
         }
 

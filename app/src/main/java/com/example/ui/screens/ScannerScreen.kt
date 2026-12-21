@@ -61,6 +61,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.prefs.AppLanguage
 import com.example.domain.LiveScannerState
 import com.example.domain.MarketMode
 import com.example.domain.RiskStatus
@@ -73,6 +74,7 @@ import com.example.ui.components.SignalChip
 import com.example.ui.components.StatusDot
 import com.example.ui.components.formatPrice
 import com.example.ui.components.signalVisualFor
+import com.example.ui.i18n.tr
 import com.example.ui.theme.AmberWarn
 import com.example.ui.theme.AmberWarnDim
 import com.example.ui.theme.CrimsonBear
@@ -106,7 +108,8 @@ fun ScannerScreen(
     onOpenCalibration: () -> Unit,
     onSelectWorkflowStage: (WorkflowStage) -> Unit,
     onToggleTickRecorder: (Boolean) -> Unit,
-    onSelectMarketMode: (MarketMode) -> Unit
+    onSelectMarketMode: (MarketMode) -> Unit,
+    onSelectLanguage: (AppLanguage) -> Unit
 ) {
     val pulseTransition = rememberInfiniteTransition(label = "scanner_pulse")
     val pulseAlpha by pulseTransition.animateFloat(
@@ -164,7 +167,7 @@ fun ScannerScreen(
                             )
                         }
                         Text(
-                            text = stringResource(R.string.app_subtitle),
+                            text = tr("কোটেক্স চার্ট স্ক্যানার • লোকাল অনলি", "Quotex Chart Scanner • Local Only"),
                             style = MaterialTheme.typography.bodySmall,
                             color = InkSecondary
                         )
@@ -202,6 +205,14 @@ fun ScannerScreen(
                     effectiveIsOtc = liveState.isOtc,
                     isNewsBlackoutActive = settings.isNewsBlackoutActive,
                     onSelectMode = onSelectMarketMode
+                )
+            }
+
+            // Language Selector (English / বাংলা)
+            item {
+                LanguageSelectorCard(
+                    currentLanguage = settings.appLanguage,
+                    onSelectLanguage = onSelectLanguage
                 )
             }
 
@@ -508,7 +519,7 @@ fun ScannerScreen(
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
-                                        text = stringResource(R.string.action_start_scan),
+                                        text = tr("ফ্লোটিং স্ক্যানার চালু করুন", "Start Floating Scanner"),
                                         style = MaterialTheme.typography.labelLarge
                                     )
                                 }
@@ -534,10 +545,11 @@ fun ScannerScreen(
                                         )
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Text(
-                                            text = stringResource(
-                                                if (liveState.isPaused) R.string.action_resume_scan
-                                                else R.string.action_pause_scan
-                                            ),
+                                            text = if (liveState.isPaused) {
+                                                tr("চালু", "Resume")
+                                            } else {
+                                                tr("বিরতি", "Pause")
+                                            },
                                             color = MaterialTheme.colorScheme.onSurface
                                         )
                                     }
@@ -559,7 +571,7 @@ fun ScannerScreen(
                                             modifier = Modifier.size(18.dp)
                                         )
                                         Spacer(modifier = Modifier.width(6.dp))
-                                        Text(text = stringResource(R.string.action_stop_scan))
+                                        Text(text = tr("স্ক্যানার বন্ধ করুন", "Stop Scanner"))
                                     }
                                 }
                             }
@@ -577,7 +589,7 @@ fun ScannerScreen(
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = stringResource(R.string.label_no_autotrade),
+                                    text = tr("শুধুমাত্র স্ক্যান • কখনো Buy/Sell ট্যাপ করে না", "Scan Only • Never taps Buy/Sell"),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = InkMuted
                                 )
@@ -585,6 +597,16 @@ fun ScannerScreen(
                         }
                     }
                 }
+            }
+
+            // Feature B: Multi-Indicator Confluence Matrix
+            item {
+                ConfluenceMatrixCard(liveState = liveState)
+            }
+
+            // Feature C: Session Volatility & Tick Speed Heatmap
+            item {
+                SessionHeatmapCard(liveState = liveState)
             }
 
             // Top-Down Workflow Card: Scan HTF 15m/1h -> Scan 5m -> Watch 1m
@@ -600,7 +622,7 @@ fun ScannerScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = stringResource(R.string.label_workflow_title),
+                                text = tr("টপ-ডাউন স্ক্যান ধাপ", "Top-Down Workflow"),
                                 style = MaterialTheme.typography.titleMedium,
                                 color = MaterialTheme.colorScheme.onSurface
                             )

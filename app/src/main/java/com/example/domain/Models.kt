@@ -1,5 +1,7 @@
 package com.example.domain
 
+import com.example.data.prefs.AppLanguage
+
 enum class SignalType(val asciiLabel: String) {
     UP("UP"),
     DOWN("DOWN"),
@@ -133,6 +135,19 @@ object MarketModeResolver {
     }
 }
 
+enum class StakeMode(val labelEn: String, val labelBn: String) {
+    FIXED("Fixed", "ফিক্সড"),
+    PERCENTAGE("Compound %", "কম্পাউন্ড %"),
+    MARTINGALE("Martingale", "মার্টিনগেল"),
+    ANTI_MARTINGALE("Anti-Martingale", "অ্যান্টি-মার্টিনগেল")
+}
+
+data class ConfluenceFactorSnapshot(
+    val name: String,
+    val statusTag: String, // BULL, BEAR, NEUTRAL
+    val weightPoints: Int
+)
+
 data class ScannerSettings(
     val minPayoutPercent: Int = 85,
     val maxConsecutiveLosses: Int = 3,
@@ -167,7 +182,21 @@ data class ScannerSettings(
     val landscapeBuyAnchor: NormalizedRect? = null,
     val landscapeSellAnchor: NormalizedRect? = null,
     // Hard Manual Market Mode Override (AUTO / OTC / REAL)
-    val marketMode: MarketMode = MarketMode.AUTO
+    val marketMode: MarketMode = MarketMode.AUTO,
+    // App Language (BN / EN)
+    val appLanguage: AppLanguage = AppLanguage.BN,
+    // Feature A: Smart Stake & Martingale Calculator configs
+    val stakeMode: StakeMode = StakeMode.PERCENTAGE,
+    val stakeAccountBalance: Double = 100.0,
+    val stakeBaseAmount: Double = 5.0,
+    val stakeRiskPercent: Double = 2.0,
+    val martingaleMultiplier: Double = 2.15,
+    val martingaleMaxSteps: Int = 3,
+    // Feature D: Opt-in Telegram & Custom Webhook Dispatcher configs
+    val webhookEnabled: Boolean = false,
+    val telegramBotToken: String = "",
+    val telegramChatId: String = "",
+    val customWebhookUrl: String = ""
 )
 
 data class LiveScannerState(
@@ -228,5 +257,21 @@ data class LiveScannerState(
     // Live Overlay Calibration & 3-Second Quick Peek state
     val isLiveCalibrating: Boolean = false,
     val isQuickPeeking: Boolean = false,
-    val lastOrientationIsLandscape: Boolean = false
+    val lastOrientationIsLandscape: Boolean = false,
+    // Feature B: Multi-Indicator Confluence Matrix live snapshot
+    val confluenceScorePercent: Int = 0,
+    val confluenceBias: SignalType = SignalType.WAIT,
+    val confluenceFactors: List<ConfluenceFactorSnapshot> = emptyList(),
+    val bbSqueezeActive: Boolean = false,
+    val bbBandwidth: Double? = null,
+    val stochK: Double? = null,
+    val stochD: Double? = null,
+    // Feature C: Session Volatility & Tick Speed Heatmap live snapshot
+    val ticksPerMinute: Double = 0.0,
+    val ticksPerSecond: Double = 0.0,
+    val activeTradingSession: String = "--",
+    val sessionVolatilityStatus: String = "IDLE",
+    val asianActivityScore: Float = 0f,
+    val londonActivityScore: Float = 0f,
+    val newYorkActivityScore: Float = 0f
 )

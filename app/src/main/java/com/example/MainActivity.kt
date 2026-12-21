@@ -65,9 +65,13 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import androidx.compose.runtime.CompositionLocalProvider
+import com.example.data.prefs.AppLanguage
 import com.example.service.ApexScannerService
 import com.example.service.ScannerSessionHub
 import com.example.ui.ApexViewModel
+import com.example.ui.i18n.LocalAppLanguage
+import com.example.ui.i18n.tr
 import com.example.ui.screens.CalibrationScreen
 import com.example.ui.screens.GuardsScreen
 import com.example.ui.screens.ResultsScreen
@@ -186,6 +190,10 @@ private fun ApexPulseApp(
     val journalCount by viewModel.journalCount.collectAsStateWithLifecycle()
     val isBackupBusy by viewModel.isBackupBusy.collectAsStateWithLifecycle()
     val backupStatusMessage by viewModel.backupStatusMessage.collectAsStateWithLifecycle()
+    val consecutiveWins by viewModel.consecutiveWins.collectAsStateWithLifecycle()
+    val monteCarloResult by viewModel.monteCarloResult.collectAsStateWithLifecycle()
+    val webhookTestStatus by viewModel.webhookTestStatus.collectAsStateWithLifecycle()
+    val isWebhookTesting by viewModel.isWebhookTesting.collectAsStateWithLifecycle()
     val coroutineScope = rememberCoroutineScope()
 
     var hasOverlayPermission by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
@@ -317,36 +325,42 @@ private fun ApexPulseApp(
 
     val isCalibration = currentRoute == MainActivity.ROUTE_CALIBRATION
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val useRail = maxWidth >= 840.dp
+    CompositionLocalProvider(LocalAppLanguage provides settings.appLanguage) {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val useRail = maxWidth >= 840.dp
 
-        Scaffold(
-            containerColor = ObsidianBg,
-            contentWindowInsets = WindowInsets.safeDrawing,
-            bottomBar = {
-                if (!useRail && !isCalibration) {
-                    NavigationBar(
-                        containerColor = ObsidianSurface,
-                        windowInsets = WindowInsets.navigationBars
-                    ) {
-                        TopLevelDestinations.forEach { dest ->
-                            val selected = currentRoute == dest.route
-                            NavigationBarItem(
-                                selected = selected,
-                                onClick = {
-                                    navController.navigate(dest.route) {
-                                        popUpTo(MainActivity.ROUTE_SCANNER) { saveState = true }
-                                        launchSingleTop = true
-                                        restoreState = true
-                                    }
-                                },
-                                icon = {
-                                    Icon(
-                                        imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                                        contentDescription = stringResource(dest.labelRes)
-                                    )
-                                },
-                                label = { Text(stringResource(dest.labelRes)) },
+            Scaffold(
+                containerColor = ObsidianBg,
+                contentWindowInsets = WindowInsets.safeDrawing,
+                bottomBar = {
+                    if (!useRail && !isCalibration) {
+                        NavigationBar(
+                            containerColor = ObsidianSurface,
+                            windowInsets = WindowInsets.navigationBars
+                        ) {
+                            TopLevelDestinations.forEach { dest ->
+                                val selected = currentRoute == dest.route
+                                val tabLabel = when (dest.route) {
+                                    MainActivity.ROUTE_SCANNER -> tr("স্ক্যানার", "Scanner")
+                                    MainActivity.ROUTE_RESULTS -> tr("ফলাফল", "Results")
+                                    else -> tr("গার্ড", "Guards")
+                                }
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = {
+                                        navController.navigate(dest.route) {
+                                            popUpTo(MainActivity.ROUTE_SCANNER) { saveState = true }
+                                            launchSingleTop = true
+                                            restoreState = true
+                                        }
+                                    },
+                                    icon = {
+                                        Icon(
+                                            imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                            contentDescription = tabLabel
+                                        )
+                                    },
+                                    label = { Text(tabLabel) },
                                 modifier = Modifier.testTag(dest.testTag),
                                 colors = NavigationBarItemDefaults.colors(
                                     selectedIconColor = CyanPulse,
@@ -373,6 +387,11 @@ private fun ApexPulseApp(
                     ) {
                         TopLevelDestinations.forEach { dest ->
                             val selected = currentRoute == dest.route
+                            val tabLabel = when (dest.route) {
+                                MainActivity.ROUTE_SCANNER -> tr("স্ক্যানার", "Scanner")
+                                MainActivity.ROUTE_RESULTS -> tr("ফলাফল", "Results")
+                                else -> tr("গার্ড", "Guards")
+                            }
                             NavigationRailItem(
                                 selected = selected,
                                 onClick = {
@@ -385,10 +404,10 @@ private fun ApexPulseApp(
                                 icon = {
                                     Icon(
                                         imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                                        contentDescription = stringResource(dest.labelRes)
+                                        contentDescription = tabLabel
                                     )
                                 },
-                                label = { Text(stringResource(dest.labelRes)) },
+                                label = { Text(tabLabel) },
                                 modifier = Modifier.testTag(dest.testTag),
                                 colors = NavigationRailItemDefaults.colors(
                                     selectedIconColor = CyanPulse,
@@ -445,7 +464,8 @@ private fun ApexPulseApp(
                                 },
                                 onSelectWorkflowStage = { viewModel.updateWorkflowStage(it) },
                                 onToggleTickRecorder = { viewModel.updateTickRecorder(it) },
-                                onSelectMarketMode = { viewModel.updateMarketMode(it) }
+                                onSelectMarketMode = { viewModel.updateMarketMode(it) },
+                                onSelectLanguage = { viewModel.updateAppLanguage(it) }
                             )
                         }
 
@@ -474,7 +494,11 @@ private fun ApexPulseApp(
                                 isBacktestRunning = isBacktestRunning,
                                 backtestMessage = backtestMessage,
                                 onUpdateBacktestConfig = viewModel::updateBacktestConfig,
-                                onRunBacktest = viewModel::runBacktestOnRecordedTicks
+                                onRunBacktest = viewModel::runBacktestOnRecordedTicks,
+                                monteCarloResult = monteCarloResult,
+                                onRunMonteCarlo = { cap, riskFrac, wr, pay ->
+                                    viewModel.runMonteCarloSimulation(cap, riskFrac, wr, pay)
+                                }
                             )
                         }
 
@@ -521,7 +545,14 @@ private fun ApexPulseApp(
                                 liveState = liveState,
                                 onToggleFaultTest = viewModel::toggleFaultTest,
                                 onResetAndResumeDiagnostics = viewModel::resetDiagnosticsAndResume,
-                                onSelectMarketMode = viewModel::updateMarketMode
+                                onSelectMarketMode = viewModel::updateMarketMode,
+                                onSelectLanguage = { viewModel.updateAppLanguage(it) },
+                                consecutiveWins = consecutiveWins,
+                                webhookTestStatus = webhookTestStatus,
+                                isWebhookTesting = isWebhookTesting,
+                                onUpdateStakeConfig = viewModel::updateStakeConfig,
+                                onUpdateWebhookConfig = viewModel::updateWebhookConfig,
+                                onSendTestWebhook = viewModel::sendTestWebhook
                             )
                         }
 
@@ -558,5 +589,6 @@ private fun ApexPulseApp(
                 }
             }
         }
+    }
     }
 }

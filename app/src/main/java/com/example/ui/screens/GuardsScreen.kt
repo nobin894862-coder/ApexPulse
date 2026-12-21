@@ -59,13 +59,16 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.local.FilterAuditLogEntity
 import com.example.data.local.OcrErrorLogEntity
+import com.example.data.prefs.AppLanguage
 import com.example.domain.LiveScannerState
 import com.example.domain.MarketMode
 import com.example.domain.ScannerSettings
+import com.example.domain.StakeMode
 import com.example.storage.recovery.RecoverySnapshot
 import com.example.strategy.filter.MarketFilterEngine
 import com.example.ui.components.ObsidianCard
 import com.example.ui.components.formatPrice
+import com.example.ui.i18n.tr
 import com.example.ui.theme.AmberWarn
 import com.example.ui.theme.CrimsonBear
 import com.example.ui.theme.CyanPulse
@@ -121,7 +124,26 @@ fun GuardsScreen(
     liveState: LiveScannerState,
     onToggleFaultTest: (Boolean) -> Unit,
     onResetAndResumeDiagnostics: () -> Unit,
-    onSelectMarketMode: (MarketMode) -> Unit
+    onSelectMarketMode: (MarketMode) -> Unit,
+    onSelectLanguage: (AppLanguage) -> Unit,
+    consecutiveWins: Int,
+    webhookTestStatus: String?,
+    isWebhookTesting: Boolean,
+    onUpdateStakeConfig: (
+        mode: StakeMode?,
+        balance: Double?,
+        baseAmount: Double?,
+        riskPercent: Double?,
+        multiplier: Double?,
+        maxSteps: Int?
+    ) -> Unit,
+    onUpdateWebhookConfig: (
+        enabled: Boolean?,
+        telegramBotToken: String?,
+        telegramChatId: String?,
+        customWebhookUrl: String?
+    ) -> Unit,
+    onSendTestWebhook: () -> Unit
 ) {
     var confirmClearType by remember { mutableStateOf<String?>(null) }
     var optionalSpreadText by remember(settings.optionalSpreadBps) {
@@ -149,7 +171,7 @@ fun GuardsScreen(
         ) {
             item {
                 Text(
-                    text = "গার্ড, অ্যালার্ট ও মার্কেট ফিল্টার",
+                    text = tr("গার্ড, অ্যালার্ট ও স্টেক ল্যাব", "Guards, Alerts & Quant Lab"),
                     style = MaterialTheme.typography.headlineMedium,
                     color = MaterialTheme.colorScheme.onBackground
                 )
@@ -170,6 +192,14 @@ fun GuardsScreen(
                     effectiveIsOtc = liveState.isOtc,
                     isNewsBlackoutActive = settings.isNewsBlackoutActive,
                     onSelectMode = onSelectMarketMode
+                )
+            }
+
+            // Language Selector (English / বাংলা)
+            item {
+                LanguageSelectorCard(
+                    currentLanguage = settings.appLanguage,
+                    onSelectLanguage = onSelectLanguage
                 )
             }
 
@@ -215,6 +245,28 @@ fun GuardsScreen(
             item {
                 PositionSizeCalculatorCard(
                     onCalculatePositionSize = onCalculatePositionSize
+                )
+            }
+
+            // Feature A: Smart Martingale & Compound Stake Calculator
+            item {
+                SmartStakeCalculatorCard(
+                    settings = settings,
+                    livePayoutPercent = liveState.payoutPercent,
+                    consecutiveLosses = consecutiveLosses,
+                    consecutiveWins = consecutiveWins,
+                    onUpdateStakeConfig = onUpdateStakeConfig
+                )
+            }
+
+            // Feature D: Opt-in Telegram & Custom Webhook Dispatcher
+            item {
+                WebhookAlertDispatcherCard(
+                    settings = settings,
+                    isTesting = isWebhookTesting,
+                    testStatus = webhookTestStatus,
+                    onUpdateWebhookConfig = onUpdateWebhookConfig,
+                    onSendTestWebhook = onSendTestWebhook
                 )
             }
 

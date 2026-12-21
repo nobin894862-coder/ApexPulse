@@ -5,6 +5,7 @@ import com.example.strategy.model.IndicatorSnapshot
 import com.example.strategy.model.MarketRegime
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.sqrt
 
 /**
  * Pure, deterministic quantitative indicator calculators hardened against
@@ -197,5 +198,83 @@ object IndicatorCalculator {
             snapshot.emaFast < snapshot.emaSlow && currentPrice <= snapshot.emaSlow -> MarketRegime.TRENDING_DOWN
             else -> MarketRegime.RANGING
         }
+    }
+
+    data class BollingerBandsResult(
+        val upper: Double,
+        val middle: Double,
+        val lower: Double,
+        val bandwidth: Double,
+        val isSqueeze: Boolean
+    )
+
+    fun calculateBollingerBands(
+        closes: List<Double>,
+        period: Int = 20,
+        stdDevMult: Double = 2.0
+    ): BollingerBandsResult? {
+        val clean = closes.filter { it.isFinite() && it > 0.0 }
+        if (clean.size < 4) return null
+        val windowSize = period.coerceAtMost(clean.size)
+        val window = clean.takeLast(windowSize)
+        val sma = window.average()
+        if (!sma.isFinite() || sma <= 0.0) return null
+
+        var sqSum = 0.0
+        for (v in window) {
+            val d = v - sma
+            sqSum += d * d
+        }
+        val stdDev = sqrt(sqSum / windowSize)
+        val upper = sma + (stdDev * stdDevMult)
+        val lower = (sma - (stdDev * stdDevMult)).coerceAtLeast(0.0)
+        val bandwidth = ((upper - lower) / sma).coerceAtLeast(0.0)
+        // Tight band contraction (< 0.25% width) indicates squeeze breakout setup
+        val isSqueeze = bandwidth in 0.0..0.0025
+        return BollingerBandsResult(
+            upper = upper,
+            middle = sma,
+            lower = lower,
+            bandwidth = bandwidth,
+            isSqueeze = isSqueeze
+        )
+    }
+
+    data class StochasticResult(val k: Double, val d: Double)
+
+    fun calculateStochastic(
+        candles: List<ClosedCandle>,
+        kPeriod: Int = 14,
+        dSmooth: Int = 3
+    ): StochasticResult? {
+        val closed = closedOnly(candles)
+        if (closed.size < 3) return null
+        val lookback = kPeriod.coerceAtMost(closed.size)
+        val kValues = ArrayList<Double>()
+
+        val startIdx = (closed.size - dSmooth).coerceAtLeast(lookback - 1)
+        for (endIdx in startIdx until closed.size) {
+            val from = (endIdx - lookback + 1).coerceAtLeast(0)
+            val slice = closed.subList(from, endIdx + 1)
+            val highest = slice.maxOf { it.high }
+            val lowest = slice.minOf { it.low }
+            val span = highest - lowest
+            val k = if (span <= 1e-9) 50.0 else ((closed[endIdx].close - lowest) / span) * 100.0
+            kValues.add(k.coerceIn(0.0, 100.0))
+        }
+        val latestK = kValues.lastOrNull() ?: 50.0
+        val latestD = if (kValues.isNotEmpty()) kValues.average() else latestK
+        return StochasticResult(k = latestK, d = latestD)
+    }
+
+    fun calculateMacdPrevHistogram(
+        closes: List<Double>,
+        fastPeriod: Int = 12,
+        slowPeriod: Int = 26,
+        signalPeriod: Int = 9
+    ): Double? {
+        val clean = closes.filter { it.isFinite() && it > 0.0 }
+        if (clean.size < 3) return null
+        return calculateMacd(clean.dropLast(1), fastPeriod, slowPeriod, signalPeriod).histogram
     }
 }

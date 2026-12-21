@@ -213,4 +213,29 @@ object StatsCalculator {
         }
         return sb.toString()
     }
+
+    /**
+     * Builds a normalized cumulative unit-equity series (baseline = 100.0u)
+     * strictly from decided WIN/LOSS trades sorted chronologically.
+     * Returns empty list when N == 0 decided trades.
+     */
+    fun computeEquityCurvePoints(tradesAsc: List<TradeResultEntity>): List<Double> {
+        val sorted = tradesAsc
+            .filter { it.result == "WIN" || it.result == "LOSS" }
+            .sortedBy { it.timestampMs }
+        if (sorted.isEmpty()) return emptyList()
+
+        val curve = ArrayList<Double>(sorted.size + 1)
+        var equity = DD_BASELINE_UNITS
+        curve.add(equity)
+        for (t in sorted) {
+            if (t.result == "WIN") {
+                equity += (t.payoutPercent / 100.0).coerceAtLeast(0.0)
+            } else if (t.result == "LOSS") {
+                equity -= 1.0
+            }
+            curve.add(equity)
+        }
+        return curve
+    }
 }

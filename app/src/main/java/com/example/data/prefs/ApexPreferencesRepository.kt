@@ -16,9 +16,15 @@ import com.example.domain.DefaultCropPresets
 import com.example.domain.MarketMode
 import com.example.domain.NormalizedRect
 import com.example.domain.ScannerSettings
+import com.example.domain.StakeMode
 import com.example.domain.WorkflowStage
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+
+enum class AppLanguage(val code: String, val label: String) {
+    BN("bn", "বাংলা"),
+    EN("en", "English")
+}
 
 private val Context.apexPrefsDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "apexpulse_preferences"
@@ -62,6 +68,20 @@ class ApexPreferencesRepository(private val context: Context) {
         val LANDSCAPE_SELL_ANCHOR = stringPreferencesKey("landscape_sell_anchor")
         // Hard Manual Market Mode Override (defaults to AUTO)
         val MARKET_MODE = stringPreferencesKey("market_mode_override")
+        // Language selector (BN / EN)
+        val APP_LANGUAGE = stringPreferencesKey("app_language_code")
+        // Feature A: Smart Stake & Martingale Calculator configs
+        val STAKE_MODE = stringPreferencesKey("stake_mode")
+        val STAKE_BALANCE = doublePreferencesKey("stake_balance")
+        val STAKE_BASE_AMOUNT = doublePreferencesKey("stake_base_amount")
+        val STAKE_RISK_PCT = doublePreferencesKey("stake_risk_pct")
+        val MARTINGALE_MULTIPLIER = doublePreferencesKey("martingale_multiplier")
+        val MARTINGALE_MAX_STEPS = intPreferencesKey("martingale_max_steps")
+        // Feature D: Opt-in Telegram & Webhook Dispatcher configs
+        val WEBHOOK_ENABLED = booleanPreferencesKey("webhook_enabled")
+        val TELEGRAM_BOT_TOKEN = stringPreferencesKey("telegram_bot_token")
+        val TELEGRAM_CHAT_ID = stringPreferencesKey("telegram_chat_id")
+        val CUSTOM_WEBHOOK_URL = stringPreferencesKey("custom_webhook_url")
     }
 
     val settings: Flow<ScannerSettings> = context.apexPrefsDataStore.data.map { prefs ->
@@ -71,6 +91,13 @@ class ApexPreferencesRepository(private val context: Context) {
         val modeName = prefs[Keys.MARKET_MODE] ?: MarketMode.AUTO.name
         val marketMode = runCatching { MarketMode.valueOf(modeName) }
             .getOrDefault(MarketMode.AUTO)
+        val langCode = prefs[Keys.APP_LANGUAGE] ?: AppLanguage.BN.code
+        val appLanguage = runCatching { AppLanguage.entries.first { it.code == langCode } }
+            .getOrDefault(AppLanguage.BN)
+
+        val stakeModeName = prefs[Keys.STAKE_MODE] ?: StakeMode.PERCENTAGE.name
+        val stakeMode = runCatching { StakeMode.valueOf(stakeModeName) }
+            .getOrDefault(StakeMode.PERCENTAGE)
 
         ScannerSettings(
             minPayoutPercent = prefs[Keys.MIN_PAYOUT] ?: 85,
@@ -110,7 +137,18 @@ class ApexPreferencesRepository(private val context: Context) {
             portraitSellAnchor = deserializeSingleRect(prefs[Keys.PORTRAIT_SELL_ANCHOR]),
             landscapeBuyAnchor = deserializeSingleRect(prefs[Keys.LANDSCAPE_BUY_ANCHOR]),
             landscapeSellAnchor = deserializeSingleRect(prefs[Keys.LANDSCAPE_SELL_ANCHOR]),
-            marketMode = marketMode
+            marketMode = marketMode,
+            appLanguage = appLanguage,
+            stakeMode = stakeMode,
+            stakeAccountBalance = (prefs[Keys.STAKE_BALANCE] ?: 100.0).coerceAtLeast(1.0),
+            stakeBaseAmount = (prefs[Keys.STAKE_BASE_AMOUNT] ?: 5.0).coerceAtLeast(1.0),
+            stakeRiskPercent = (prefs[Keys.STAKE_RISK_PCT] ?: 2.0).coerceIn(0.25, 25.0),
+            martingaleMultiplier = (prefs[Keys.MARTINGALE_MULTIPLIER] ?: 2.15).coerceIn(1.2, 4.0),
+            martingaleMaxSteps = (prefs[Keys.MARTINGALE_MAX_STEPS] ?: 3).coerceIn(1, 6),
+            webhookEnabled = prefs[Keys.WEBHOOK_ENABLED] ?: false,
+            telegramBotToken = prefs[Keys.TELEGRAM_BOT_TOKEN] ?: "",
+            telegramChatId = prefs[Keys.TELEGRAM_CHAT_ID] ?: "",
+            customWebhookUrl = prefs[Keys.CUSTOM_WEBHOOK_URL] ?: ""
         )
     }
 
@@ -168,6 +206,42 @@ class ApexPreferencesRepository(private val context: Context) {
 
     suspend fun updateMarketMode(mode: MarketMode) {
         context.apexPrefsDataStore.edit { it[Keys.MARKET_MODE] = mode.name }
+    }
+
+    suspend fun updateAppLanguage(lang: AppLanguage) {
+        context.apexPrefsDataStore.edit { it[Keys.APP_LANGUAGE] = lang.code }
+    }
+
+    suspend fun updateStakeConfig(
+        mode: StakeMode? = null,
+        balance: Double? = null,
+        baseAmount: Double? = null,
+        riskPercent: Double? = null,
+        multiplier: Double? = null,
+        maxSteps: Int? = null
+    ) {
+        context.apexPrefsDataStore.edit { prefs ->
+            mode?.let { prefs[Keys.STAKE_MODE] = it.name }
+            balance?.let { if (it.isFinite()) prefs[Keys.STAKE_BALANCE] = it.coerceIn(1.0, 1_000_000.0) }
+            baseAmount?.let { if (it.isFinite()) prefs[Keys.STAKE_BASE_AMOUNT] = it.coerceIn(1.0, 100_000.0) }
+            riskPercent?.let { if (it.isFinite()) prefs[Keys.STAKE_RISK_PCT] = it.coerceIn(0.25, 25.0) }
+            multiplier?.let { if (it.isFinite()) prefs[Keys.MARTINGALE_MULTIPLIER] = it.coerceIn(1.2, 4.0) }
+            maxSteps?.let { prefs[Keys.MARTINGALE_MAX_STEPS] = it.coerceIn(1, 6) }
+        }
+    }
+
+    suspend fun updateWebhookConfig(
+        enabled: Boolean? = null,
+        telegramBotToken: String? = null,
+        telegramChatId: String? = null,
+        customWebhookUrl: String? = null
+    ) {
+        context.apexPrefsDataStore.edit { prefs ->
+            enabled?.let { prefs[Keys.WEBHOOK_ENABLED] = it }
+            telegramBotToken?.let { prefs[Keys.TELEGRAM_BOT_TOKEN] = it.trim() }
+            telegramChatId?.let { prefs[Keys.TELEGRAM_CHAT_ID] = it.trim() }
+            customWebhookUrl?.let { prefs[Keys.CUSTOM_WEBHOOK_URL] = it.trim() }
+        }
     }
 
     suspend fun updateUtcSessionHours(startHour: Int, endHour: Int) {
