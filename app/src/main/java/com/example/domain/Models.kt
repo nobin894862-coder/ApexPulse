@@ -101,7 +101,7 @@ data class ScannerSettings(
     val allowedUtcEndHour: Int = 23,
     val maxSpreadBps: Double = 15.0,
     val optionalSpreadBps: Double? = null,
-    val minAtrRatio: Double = 0.0005,
+    val minAtrRatio: Double = 0.00005, // 5.0E-5 for Forex/OTC M1
     val maxAtrRatio: Double = 0.03,
     val enableEmaRsiFilter: Boolean = true,
     // Module 3: Local alerts & kill-switch configs
@@ -109,7 +109,14 @@ data class ScannerSettings(
     val alertOnSignals: Boolean = true,
     val alertOnKillSwitch: Boolean = true,
     val alertOnFilterBlock: Boolean = false,
-    val maxDailyLossPct: Double = 0.03
+    val maxDailyLossPct: Double = 0.03,
+    // OCR & Frame Validation Hardening configs
+    val useHighContrastFallback: Boolean = true,
+    val useCalibratedAnchors: Boolean = false,
+    val portraitBuyAnchor: NormalizedRect? = null,
+    val portraitSellAnchor: NormalizedRect? = null,
+    val landscapeBuyAnchor: NormalizedRect? = null,
+    val landscapeSellAnchor: NormalizedRect? = null
 )
 
 data class LiveScannerState(
@@ -153,5 +160,21 @@ data class LiveScannerState(
     val inferenceDurationMs: Double = 0.0,
     val isBudgetExceeded: Boolean = false,
     val signalExpiresAtWallMs: Long = 0L,
-    val closedCandleCount: Int = 0
+    val closedCandleCount: Int = 0,
+    // OCR & Frame Validation Hardening live telemetry
+    val isAppInForeground: Boolean = true,
+    val isOnChart: Boolean = false,
+    val anchorStatus: String = "NOT_ON_CHART",
+    val priceMaskMode: String = "NONE",
+    val consensusVotes: Int = 0,
+    val consensusState: String = "WAITING_VOTES",
+    val lockedDecimals: Int? = null,
+    val lastOcrLockReason: String = "WAITING_CHART",
+    // System Health & Diagnostics live snapshot
+    val health: com.example.engine.ScannerHealthSnapshot = com.example.engine.ScannerHealthSnapshot(),
+    val newsBlackoutBypassedForOtc: Boolean = false,
+    // Live Overlay Calibration & 3-Second Quick Peek state
+    val isLiveCalibrating: Boolean = false,
+    val isQuickPeeking: Boolean = false,
+    val lastOrientationIsLandscape: Boolean = false
 )

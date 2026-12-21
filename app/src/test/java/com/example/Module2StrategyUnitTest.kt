@@ -161,25 +161,58 @@ class Module2StrategyUnitTest {
         val staleOut = evaluator.evaluate("EUR/USD", Timeframe.M1, 1.0810, SignalType.UP, staleCandle, now, settings)
         assertEquals("CANDLE_STALE", (staleOut.filterDecision as FilterDecision.Rejected).code)
 
-        // Fresh candle -> passes and stamps 5s TTL for M1, 15s TTL for M15
-        val freshCandle = listOf(
+        // Warm-up guard: < 15 closed candles returns WARMING_UP instead of fake ATR_OUT_OF_RANGE: 0.00000
+        val singleFreshCandle = listOf(
             ClosedCandle(
                 openTimeMs = now - 65_000L,
                 closeTimeMs = now - 5_000L,
+                open = 1.0800,
+                high = 1.0800,
+                low = 1.0800,
+                close = 1.0800,
+                isClosed = true
+            )
+        )
+        val warmOut = evaluator.evaluate("EUR/USD", Timeframe.M1, 1.0800, SignalType.UP, singleFreshCandle, now, settings)
+        assertTrue(warmOut.filterDecision is FilterDecision.Rejected)
+        val warmRej = warmOut.filterDecision as FilterDecision.Rejected
+        assertEquals("WARMING_UP", warmRej.code)
+        assertEquals("WARMING_UP (1/15 candles)", warmRej.reason)
+
+        // 15 fresh closed candles -> passes and stamps 5s TTL for M1, 15s TTL for M15
+        val fifteenFreshCandles = (0 until 15).map { idx ->
+            val closeMs = now - 5_000L - (14 - idx) * 60_000L
+            ClosedCandle(
+                openTimeMs = closeMs - 60_000L,
+                closeTimeMs = closeMs,
                 open = 1.0800,
                 high = 1.0815,
                 low = 1.0795,
                 close = 1.0810,
                 isClosed = true
             )
-        )
-        val m1Out = evaluator.evaluate("EUR/USD", Timeframe.M1, 1.0810, SignalType.UP, freshCandle, now, settings)
+        }
+        val m1Out = evaluator.evaluate("EUR/USD", Timeframe.M1, 1.0810, SignalType.UP, fifteenFreshCandles, now, settings)
         assertTrue(m1Out.filterDecision is FilterDecision.Passed)
         assertNotNull(m1Out.strategySignal)
         assertEquals(now + 5_000L, m1Out.strategySignal!!.expiresAtWallMs)
 
-        val m15Out = evaluator.evaluate("EUR/USD", Timeframe.M15, 1.0810, SignalType.UP, freshCandle, now, settings)
+        val m15Out = evaluator.evaluate("EUR/USD", Timeframe.M15, 1.0810, SignalType.UP, fifteenFreshCandles, now, settings)
         assertEquals(now + 15_000L, m15Out.strategySignal!!.expiresAtWallMs)
+    }
+
+    @Test
+    fun module2DefaultsAndAlertTransitionThrottling() {
+        // Lowered Forex/OTC M1 default min ATR ratio = 5.0E-5
+        assertEquals(0.00005, MarketFilterConfig().minAtrRatio, 0.0000001)
+        assertEquals(0.00005, ScannerSettings().minAtrRatio, 0.0000001)
+
+        // Filter-block alerts fire strictly on state transitions only
+        assertTrue(com.example.alerts.ApexAlertDispatcher.shouldNotifyFilterTransition("PASSED", "NEWS_BLACKOUT"))
+        assertFalse(com.example.alerts.ApexAlertDispatcher.shouldNotifyFilterTransition("NEWS_BLACKOUT", "NEWS_BLACKOUT"))
+        assertTrue(com.example.alerts.ApexAlertDispatcher.shouldNotifyFilterTransition("NEWS_BLACKOUT", "OUTSIDE_SESSION"))
+        assertFalse(com.example.alerts.ApexAlertDispatcher.shouldNotifyFilterTransition("OUTSIDE_SESSION", "PASSED"))
+        assertFalse(com.example.alerts.ApexAlertDispatcher.shouldNotifyFilterTransition("PASSED", "WARMING_UP"))
     }
 
     private fun utcEpoch(hour: Int): Long {

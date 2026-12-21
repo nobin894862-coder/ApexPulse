@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.local.FilterAuditLogEntity
 import com.example.data.local.OcrErrorLogEntity
+import com.example.domain.LiveScannerState
 import com.example.domain.ScannerSettings
 import com.example.storage.recovery.RecoverySnapshot
 import com.example.strategy.filter.MarketFilterEngine
@@ -115,7 +116,10 @@ fun GuardsScreen(
     backupStatusMessage: String?,
     onCreateBackup: () -> Unit,
     onVerifyAndRestoreBackup: () -> Unit,
-    onExportBackupJson: () -> Unit
+    onExportBackupJson: () -> Unit,
+    liveState: LiveScannerState,
+    onToggleFaultTest: (Boolean) -> Unit,
+    onResetAndResumeDiagnostics: () -> Unit
 ) {
     var confirmClearType by remember { mutableStateOf<String?>(null) }
     var optionalSpreadText by remember(settings.optionalSpreadBps) {
@@ -149,7 +153,29 @@ fun GuardsScreen(
                 )
             }
 
-            // Module 4: Storage, Atomic Backup & Recovery Audit Card
+            // System Health & Diagnostics Telemetry (Top of Guards tab)
+            item {
+                SystemHealthDiagnosticsCard(
+                    liveState = liveState,
+                    settings = settings
+                )
+            }
+
+            // Interactive Diagnostics & Controls (2-column News Blackout & Fault Test + Reset & Resume on halt)
+            item {
+                InteractiveDiagnosticsRow(
+                    isNewsBlackoutActive = settings.isNewsBlackoutActive,
+                    isOtcActive = liveState.isOtc,
+                    isFaultTestActive = liveState.health.isFaultTestActive,
+                    isHalted = liveState.health.isHalted,
+                    haltReason = liveState.health.haltReason,
+                    onToggleNewsBlackout = onUpdateNewsBlackout,
+                    onToggleFaultTest = onToggleFaultTest,
+                    onResetAndResume = onResetAndResumeDiagnostics
+                )
+            }
+
+            // Module 4: Storage, Atomic Backup & Recovery Audit Card (directly below System Health)
             item {
                 StorageBackupRecoveryCard(
                     recovery = recoverySnapshot,
@@ -226,9 +252,17 @@ fun GuardsScreen(
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
-                                    text = "সক্রিয় থাকলে সব এন্ট্রি সিগন্যাল ব্লক থাকবে",
+                                    text = if (settings.isNewsBlackoutActive && liveState.isOtc) {
+                                        "সক্রিয় — তবে OTC মার্কেটে অটো-বাইপাস হচ্ছে"
+                                    } else {
+                                        "সক্রিয় থাকলে REAL মার্কেট সিগন্যাল ব্লক থাকবে (OTC অটো-বাইপাস)"
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = if (settings.isNewsBlackoutActive) CrimsonBear else InkMuted
+                                    color = when {
+                                        settings.isNewsBlackoutActive && liveState.isOtc -> AmberWarn
+                                        settings.isNewsBlackoutActive -> CrimsonBear
+                                        else -> InkMuted
+                                    }
                                 )
                             }
                             Switch(
@@ -302,9 +336,9 @@ fun GuardsScreen(
                         // ATR Volatility Band sliders
                         SliderSettingRow(
                             label = "ন্যূনতম ATR অনুপাত",
-                            valueText = String.format(Locale.US, "%.4f", settings.minAtrRatio),
-                            value = settings.minAtrRatio.toFloat(),
-                            range = 0.0001f..0.0050f,
+                            valueText = String.format(Locale.US, "%.5f", settings.minAtrRatio),
+                            value = settings.minAtrRatio.toFloat().coerceIn(0.00005f, 0.0050f),
+                            range = 0.00005f..0.0050f,
                             steps = 19,
                             onValueChange = { onUpdateAtrBounds(it.toDouble(), settings.maxAtrRatio) }
                         )

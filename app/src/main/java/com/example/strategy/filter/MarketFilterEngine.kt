@@ -7,7 +7,7 @@ import java.util.TimeZone
 
 data class MarketFilterConfig(
     val maxSpreadBps: Double = 15.0,
-    val minAtrRatio: Double = 0.0005,
+    val minAtrRatio: Double = 0.00005, // 5.0E-5 for Forex/OTC M1
     val maxAtrRatio: Double = 0.03,
     val allowedUtcStartHour: Int = 0,
     val allowedUtcEndHour: Int = 23,
@@ -22,13 +22,39 @@ data class MarketFilterConfig(
 class MarketFilterEngine(
     private val config: MarketFilterConfig = MarketFilterConfig()
 ) {
+    companion object {
+        const val MIN_CLOSED_CANDLES_FOR_ATR = 15
+
+        fun utcHourOf(epochMs: Long): Int {
+            val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC"))
+            cal.timeInMillis = epochMs
+            return cal.get(Calendar.HOUR_OF_DAY)
+        }
+
+        /**
+         * Supports both standard windows (e.g., 8..18 UTC) and overnight wrap-around (e.g., 22..4 UTC).
+         */
+        fun isHourAllowed(utcHour: Int, startHour: Int, endHour: Int): Boolean {
+            val s = startHour.coerceIn(0, 23)
+            val e = endHour.coerceIn(0, 23)
+            return if (s <= e) {
+                utcHour in s..e
+            } else {
+                utcHour >= s || utcHour <= e
+            }
+        }
+    }
+
     fun evaluate(
         midPrice: Double,
         optionalSpreadBps: Double?,
         indicators: IndicatorSnapshot?,
-        nowWallMs: Long
+        nowWallMs: Long,
+        closedCandleCount: Int = MIN_CLOSED_CANDLES_FOR_ATR,
+        isOtc: Boolean = false
     ): FilterDecision {
-        if (config.isNewsBlackoutActive) {
+        // Quotex OTC markets are synthetic and unaffected by real-world economic news calendars
+        if (config.isNewsBlackoutActive && !isOtc) {
             return FilterDecision.Rejected(
                 code = "NEWS_BLACKOUT",
                 reason = "High-impact news blackout is active."
@@ -60,7 +86,15 @@ class MarketFilterEngine(
             }
         }
 
-        // ATR volatility band check (only when closed-candle ATR snapshot is available)
+        // Warm-up guard: avoid fake ATR_OUT_OF_RANGE: 0.00000 when < 15 closed candles exist
+        if (closedCandleCount < MIN_CLOSED_CANDLES_FOR_ATR) {
+            return FilterDecision.Rejected(
+                code = "WARMING_UP",
+                reason = "WARMING_UP ($closedCandleCount/$MIN_CLOSED_CANDLES_FOR_ATR candles)"
+            )
+        }
+
+        // ATR volatility band check (only when closed-candle ATR snapshot is warmed up)
         if (indicators != null) {
             val atrRatio = indicators.atr14 / midPrice
             if (!atrRatio.isFinite() || atrRatio < config.minAtrRatio || atrRatio > config.maxAtrRatio) {
@@ -72,26 +106,5 @@ class MarketFilterEngine(
         }
 
         return FilterDecision.Passed
-    }
-
-    companion object {
-        fun utcHourOf(epochMs: Long): Int {
-            val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC"))
-            cal.timeInMillis = epochMs
-            return cal.get(Calendar.HOUR_OF_DAY)
-        }
-
-        /**
-         * Supports both standard windows (e.g., 8..18 UTC) and overnight wrap-around (e.g., 22..4 UTC).
-         */
-        fun isHourAllowed(utcHour: Int, startHour: Int, endHour: Int): Boolean {
-            val s = startHour.coerceIn(0, 23)
-            val e = endHour.coerceIn(0, 23)
-            return if (s <= e) {
-                utcHour in s..e
-            } else {
-                utcHour >= s || utcHour <= e
-            }
-        }
     }
 }

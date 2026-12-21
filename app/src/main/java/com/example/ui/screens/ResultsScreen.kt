@@ -413,6 +413,14 @@ fun ResultsScreen(
                 }
             }
 
+            // Performance Edge Grid (strictly OTC vs REAL, normalized to 1.0u risk)
+            item {
+                PerformanceEdgeCard(
+                    stats = stats,
+                    isOtc = labState.isOtc
+                )
+            }
+
             // Chronological 50/50 Out-Of-Sample Split Card
             item {
                 ObsidianCard(modifier = Modifier.fillMaxWidth()) {

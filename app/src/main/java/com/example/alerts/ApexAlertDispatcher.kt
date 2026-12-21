@@ -24,6 +24,15 @@ class ApexAlertDispatcher(private val context: Context) {
         const val ALERTS_CHANNEL_ID = "apexpulse_alerts_channel"
         private const val COOLDOWN_MS = 25_000L
         private var lastAlertId = 8100
+
+        /**
+         * Returns true strictly when transitioning into a new rejected filter code.
+         * Never re-notifies for repeated identical codes or when clearing back to PASSED.
+         */
+        fun shouldNotifyFilterTransition(previousCode: String, nextCode: String): Boolean {
+            if (nextCode == "PASSED" || nextCode == "WARMING_UP") return false
+            return !previousCode.equals(nextCode, ignoreCase = true)
+        }
     }
 
     @Volatile
@@ -31,6 +40,9 @@ class ApexAlertDispatcher(private val context: Context) {
 
     @Volatile
     private var lastFilterAlertMs = 0L
+
+    @Volatile
+    private var lastFilterStateCode: String = "PASSED"
 
     init {
         ensureChannel()
@@ -63,10 +75,22 @@ class ApexAlertDispatcher(private val context: Context) {
         postNotification("ApexPulse কিল-সুইচ সক্রিয়", reason)
     }
 
+    /**
+     * Resets the tracked filter transition state back to PASSED when filters clear.
+     */
+    fun recordFilterStatePassed() {
+        lastFilterStateCode = "PASSED"
+    }
+
+    /**
+     * Sends a filter-block notification strictly on state transitions only
+     * (never repeats identical notifications across consecutive frames).
+     */
     fun sendFilterWarningAlert(code: String, reason: String) {
-        val now = System.currentTimeMillis()
-        if (now - lastFilterAlertMs < COOLDOWN_MS * 2) return
-        lastFilterAlertMs = now
+        val previous = lastFilterStateCode
+        if (!shouldNotifyFilterTransition(previous, code)) return
+        lastFilterStateCode = code
+        lastFilterAlertMs = System.currentTimeMillis()
         postNotification("ফিল্টার ব্লক: $code", reason)
     }
 

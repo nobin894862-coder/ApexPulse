@@ -307,6 +307,25 @@ class FloatingBubbleController(private val context: Context) {
             ).apply { bottomMargin = dp(6) })
             menuTickBtn = tickBtn
 
+            // Live Overlay Calibration & 3-Second Quick Peek buttons
+            val calibRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+            }
+            val liveEditBtn = createActionButton("লাইভ বক্স এডিট", "#003844", "#00E5FF") {
+                ScannerSessionHub.setMenuExpanded(false)
+                ScannerSessionHub.onStartLiveCalibrationRequested?.invoke()
+            }
+            val quickPeekBtn = createActionButton("বক্স দেখান (৩ সে.)", "#063727", "#10B981") {
+                ScannerSessionHub.setMenuExpanded(false)
+                ScannerSessionHub.onQuickPeekRequested?.invoke()
+            }
+            calibRow.addView(liveEditBtn, LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(6) })
+            calibRow.addView(quickPeekBtn, LinearLayout.LayoutParams(0, dp(48), 1f))
+            addView(calibRow, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(48)
+            ).apply { bottomMargin = dp(6) })
+
             // Open Results Tab
             val resultsBtn = createActionButton("ফলাফল ট্যাব (Results)", "#003844", "#00E5FF") {
                 ScannerSessionHub.setMenuExpanded(false)
@@ -372,11 +391,21 @@ class FloatingBubbleController(private val context: Context) {
         lastRenderedState = state
         if (!isShown) return
 
-        val (sigColor, borderHex) = when (state.signal) {
-            SignalType.UP -> Color.parseColor("#10B981") to "#10B981"
-            SignalType.DOWN -> Color.parseColor("#EF4444") to "#EF4444"
-            SignalType.WAIT -> Color.parseColor("#F59E0B") to "#F59E0B"
-            SignalType.STALE -> Color.parseColor("#F59E0B") to "#EF4444"
+        // Clean Chart Mandate: hide floating bubble whenever ApexPulse is open OR during Live Box Edit
+        if (state.isAppInForeground || state.isLiveCalibrating) {
+            rootView?.visibility = View.GONE
+            return
+        } else {
+            rootView?.visibility = View.VISIBLE
+        }
+
+        val notOnChart = state.isServiceRunning && !state.isPaused && !state.isOnChart
+        val (sigColor, borderHex) = when {
+            notOnChart -> Color.parseColor("#F59E0B") to "#F59E0B"
+            state.signal == SignalType.UP -> Color.parseColor("#10B981") to "#10B981"
+            state.signal == SignalType.DOWN -> Color.parseColor("#EF4444") to "#EF4444"
+            state.signal == SignalType.WAIT -> Color.parseColor("#F59E0B") to "#F59E0B"
+            else -> Color.parseColor("#F59E0B") to "#EF4444"
         }
 
         bubbleContainer?.background = createCircleBackground(
@@ -385,19 +414,21 @@ class FloatingBubbleController(private val context: Context) {
             dp(2)
         )
         bubbleSignalText?.apply {
-            text = state.signal.asciiLabel
+            text = if (notOnChart) "OFF" else state.signal.asciiLabel
             setTextColor(sigColor)
         }
-        bubbleTimerText?.text = "${state.candleSecondsRemaining}s"
-        bubblePayoutText?.text = state.payoutPercent?.let { "$it%" } ?: "--%"
+        bubbleTimerText?.text = if (notOnChart) "CHART" else "${state.candleSecondsRemaining}s"
+        bubblePayoutText?.text = if (notOnChart) "WAIT" else (state.payoutPercent?.let { "$it%" } ?: "--%")
 
         menuContainer?.visibility = if (state.isMenuExpanded) View.VISIBLE else View.GONE
 
-        // Strictly never show "এখনই এন্ট্রি!" when signal is WAIT, STALE, or risk-blocked
+        // Strictly never show "এখনই এন্ট্রি!" when NOT_ON_CHART, WAIT, STALE, or risk-blocked
         val riskBlocked = state.riskStatus == RiskStatus.BLOCK_LOW_PAYOUT ||
             state.riskStatus == RiskStatus.BLOCK_LOSS_LIMIT
         menuEntryBanner?.apply {
-            if (!riskBlocked && state.hasEntryCall && (state.signal == SignalType.UP || state.signal == SignalType.DOWN)) {
+            if (!riskBlocked && state.isOnChart && state.hasEntryCall &&
+                (state.signal == SignalType.UP || state.signal == SignalType.DOWN)
+            ) {
                 visibility = View.VISIBLE
                 text = "এখনই এন্ট্রি! (${state.signal.asciiLabel})"
                 setTextColor(Color.parseColor("#041016"))
@@ -408,9 +439,13 @@ class FloatingBubbleController(private val context: Context) {
         }
 
         menuLatencyText?.apply {
-            text = "Latency: ${state.lastLatencyMs}ms"
+            text = if (notOnChart) {
+                "Anchor: NOT_ON_CHART"
+            } else {
+                "Latency: ${state.lastLatencyMs}ms • Vote ${state.consensusVotes}/3"
+            }
             setTextColor(
-                if (state.signal == SignalType.STALE || state.lastLatencyMs > 1500L) {
+                if (notOnChart || state.signal == SignalType.STALE || state.lastLatencyMs > 1500L) {
                     Color.parseColor("#F59E0B")
                 } else {
                     Color.parseColor("#94A3B8")
@@ -421,7 +456,7 @@ class FloatingBubbleController(private val context: Context) {
         menuRiskText?.apply {
             when (state.riskStatus) {
                 RiskStatus.OK -> {
-                    text = "Risk Guard: OK"
+                    text = "Risk: OK • Mask: ${state.priceMaskMode}"
                     setTextColor(Color.parseColor("#10B981"))
                 }
                 RiskStatus.WARN_LOW_PAYOUT -> {

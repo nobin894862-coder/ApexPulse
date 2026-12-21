@@ -3,148 +3,138 @@ package com.example.engine
 import kotlin.math.abs
 
 sealed class PriceParseResult {
-    data class Valid(val price: Double) : PriceParseResult()
+    data class Valid(
+        val price: Double,
+        val rawFormatted: String = price.toString(),
+        val decimalCount: Int = countDecimals(rawFormatted)
+    ) : PriceParseResult()
+
     data class Rejected(val reason: String, val rawText: String) : PriceParseResult()
 }
 
+private fun countDecimals(s: String): Int {
+    val idx = s.indexOf('.')
+    return if (idx < 0) 0 else (s.length - idx - 1).coerceAtLeast(0)
+}
+
+/**
+ * Stage 2: Strict Regex & Grammar Locking.
+ * Rejects ALL unvalidated strings, multi-line noise, arithmetic expressions, and stray characters.
+ * Dynamic per-pair decimal locking is driven by TemporalConsensusVoter (never hardcoded FX=5,
+ * because Quotex pairs like USD/PHP use 3 decimals such as 64.163 and XAU/USD uses 2).
+ */
 object PriceSanityParser {
 
-    // Maximum permitted single-tick jump relative to previous valid price (2.0%)
+    // Fallback sanity jump guard (TemporalConsensusVoter enforces stricter 0.5% outlier rejection)
     const val MAX_JUMP_FRACTION = 0.02
 
-    private val PERCENT_TOKEN_REGEX = Regex("""\d{1,3}(?:\.\d+)?\s*%""")
-    private val PAYOUT_EXACT_REGEX = Regex("""(?:^|\s)(\d{2,3})\s*%(?:\s|$)""")
-    private val PRICE_NUMBER_REGEX = Regex("""\b\d{1,6}\.\d{1,6}\b""")
-    private val TIMER_REGEX = Regex("""(?:(\d{1,2}):)?(\d{2})""")
-    private val PAIR_REGEX = Regex("""[A-Z]{3}\s*/\s*[A-Z]{3}(?:\s*\(?OTC\)?)?""")
+    val STRICT_PRICE_REGEX = Regex("""^\d{1,6}\.\d{2,5}$""")
+    val STRICT_PAYOUT_REGEX = Regex("""^([5-9]\d|100)%$""")
+    val STRICT_TIMER_REGEX = Regex("""^[0-5]?\d:[0-5]\d$""")
+    private val PAIR_REGEX = Regex("""^[A-Z]{3}\s*/\s*[A-Z]{3}(?:\s*\(?OTC\)?)?$""")
 
     /**
-     * Parses a chart price strictly isolated from payout '%' tokens.
-     * Prevents cross-contamination such as "1792.84 - 92% = 1700.84" and rejects
-     * jumps > 2% from [previousValidPrice].
+     * Strictly validates a single-line price string against `^\d{1,6}\.\d{2,5}$`.
+     * If [lockedDecimals] is provided (learned dynamically from the first 3 consensus ticks
+     * for the active pair), rejects any reading whose decimal count does not match.
      */
     fun parsePrice(
         rawText: String,
-        previousValidPrice: Double?,
-        lastKnownPayout: Int? = null
+        previousValidPrice: Double? = null,
+        lastKnownPayout: Int? = null,
+        lockedDecimals: Int? = null
     ): PriceParseResult {
         val trimmed = rawText.trim()
         if (trimmed.isEmpty()) {
             return PriceParseResult.Rejected("EMPTY_READ", trimmed)
         }
 
-        // Reject outright arithmetic contamination or percentage tokens attached directly
-        val hasPercent = trimmed.contains('%')
-        val sanitizedLines = trimmed.lines().mapNotNull { line ->
-            val clean = line.trim()
-            if (clean.isEmpty()) return@mapNotNull null
-            if (clean.contains('%') || clean.contains("payout", ignoreCase = true)) {
-                null // isolate and drop payout lines completely
-            } else {
-                // Also remove any accidental inline percentage fragment
-                PERCENT_TOKEN_REGEX.replace(clean, "").trim().takeIf { it.isNotEmpty() }
-            }
+        // Reject multi-line noise immediately
+        if (trimmed.contains('\n') || trimmed.contains('\r')) {
+            return PriceParseResult.Rejected("REGEX_PRICE_FORMAT", trimmed)
         }
 
-        if (sanitizedLines.isEmpty()) {
-            return PriceParseResult.Rejected(
-                if (hasPercent) "PERCENT_CONTAMINATION" else "PARSE_FAILED",
-                trimmed
-            )
+        // Reject percent/arithmetic contamination immediately
+        if (trimmed.contains('%') || trimmed.contains('-') || trimmed.contains('+')) {
+            return PriceParseResult.Rejected("PERCENT_CONTAMINATION", trimmed)
         }
 
-        val candidates = mutableListOf<Double>()
-        for (line in sanitizedLines) {
-            val normalizedLine = line
-                .replace(",", "")
-                .replace(" ", "")
-                .replace('O', '0')
-                .replace('o', '0')
-
-            // Reject arithmetic expressions like "1792.84-92"
-            if (normalizedLine.contains('-') || normalizedLine.contains('+')) {
-                return PriceParseResult.Rejected("PERCENT_CONTAMINATION", trimmed)
-            }
-
-            PRICE_NUMBER_REGEX.findAll(normalizedLine).forEach { match ->
-                val value = match.value.toDoubleOrNull()
-                if (value != null && value > 0.0 && value.isFinite()) {
-                    candidates.add(value)
-                }
-            }
+        // Strict full-string regex lock: no partial scraping, no character guessing
+        if (!STRICT_PRICE_REGEX.matches(trimmed)) {
+            return PriceParseResult.Rejected("REGEX_PRICE_FORMAT", trimmed)
         }
 
-        if (candidates.isEmpty()) {
-            return PriceParseResult.Rejected("PARSE_FAILED", trimmed)
+        val decimals = countDecimals(trimmed)
+        if (lockedDecimals != null && decimals != lockedDecimals) {
+            return PriceParseResult.Rejected("REGEX_DECIMAL_MISMATCH", trimmed)
         }
 
-        // Choose candidate closest to previous valid price if multiple axis labels exist
-        val chosen = if (previousValidPrice != null && previousValidPrice > 0.0) {
-            candidates.minByOrNull { abs(it - previousValidPrice) } ?: candidates.first()
-        } else {
-            candidates.first()
+        val value = trimmed.toDoubleOrNull()
+        if (value == null || value <= 0.0 || !value.isFinite()) {
+            return PriceParseResult.Rejected("REGEX_PRICE_FORMAT", trimmed)
         }
 
-        // Guard against subtle subtraction artifact (e.g. price - payout == chosen)
+        // Guard against subtle subtraction artifact (e.g. price - payout == value)
         if (previousValidPrice != null && lastKnownPayout != null && previousValidPrice > lastKnownPayout) {
             val suspectedSubtraction = previousValidPrice - lastKnownPayout.toDouble()
-            if (abs(chosen - suspectedSubtraction) < 0.05) {
+            if (abs(value - suspectedSubtraction) < 0.05) {
                 return PriceParseResult.Rejected("PERCENT_CONTAMINATION", trimmed)
             }
         }
 
-        // Reject jumps > 2% from last valid price
+        // Fallback hard jump guard (>2% relative to last valid price)
         if (previousValidPrice != null && previousValidPrice > 0.0) {
-            val relativeJump = abs(chosen - previousValidPrice) / previousValidPrice
+            val relativeJump = abs(value - previousValidPrice) / previousValidPrice
             if (relativeJump > MAX_JUMP_FRACTION) {
                 return PriceParseResult.Rejected("JUMP_OVER_2_PCT", trimmed)
             }
         }
 
-        return PriceParseResult.Valid(chosen)
+        return PriceParseResult.Valid(
+            price = value,
+            rawFormatted = trimmed,
+            decimalCount = decimals
+        )
     }
 
     /**
-     * Parses payout % strictly from the isolated Payout crop zone.
+     * Strictly validates payout percentage against `^([5-9]\d|100)%$`.
      */
     fun parsePayoutPercent(rawText: String): Int? {
-        val cleaned = rawText.trim().replace(" ", "")
-        val match = PAYOUT_EXACT_REGEX.find(cleaned)
-            ?: Regex("""(\d{2,3})%""").find(cleaned)
-            ?: return null
-        val pct = match.groupValues.lastOrNull { it.isNotEmpty() }?.toIntOrNull() ?: return null
-        return pct.takeIf { it in 50..100 }
+        val trimmed = rawText.trim()
+        if (trimmed.isEmpty() || trimmed.contains('\n') || trimmed.contains('\r')) return null
+        val match = STRICT_PAYOUT_REGEX.matchEntire(trimmed) ?: return null
+        return match.groupValues[1].toIntOrNull()?.takeIf { it in 50..100 }
     }
 
     /**
-     * Parses candle countdown seconds (e.g., "00:42" -> 42).
+     * Strictly validates candle countdown timer against `^[0-5]?\d:[0-5]\d$`.
      */
     fun parseTimerSeconds(rawText: String): Int? {
-        val cleaned = rawText.trim()
-        val match = TIMER_REGEX.find(cleaned) ?: return null
-        val minutes = match.groupValues[1].toIntOrNull() ?: 0
-        val seconds = match.groupValues[2].toIntOrNull() ?: return null
-        if (seconds !in 0..59) return null
-        val total = minutes * 60 + seconds
-        return total.takeIf { it in 0..3600 }
+        val trimmed = rawText.trim()
+        if (trimmed.isEmpty() || trimmed.contains('\n') || trimmed.contains('\r')) return null
+        if (!STRICT_TIMER_REGEX.matches(trimmed)) return null
+        val parts = trimmed.split(':')
+        if (parts.size != 2) return null
+        val minutes = parts[0].toIntOrNull() ?: return null
+        val seconds = parts[1].toIntOrNull() ?: return null
+        if (minutes !in 0..59 || seconds !in 0..59) return null
+        return minutes * 60 + seconds
     }
 
     /**
-     * Parses Quotex pair label and OTC flag (e.g., "EUR/USD (OTC)" -> Pair("EUR/USD", true)).
+     * Parses Quotex pair label and OTC flag strictly from a single clean line.
      */
     fun parsePair(rawText: String): Pair<String, Boolean>? {
-        val upper = rawText.uppercase().replace("\n", " ").trim()
-        if (upper.isEmpty()) return null
-        val isOtc = upper.contains("OTC")
-        val pairMatch = PAIR_REGEX.find(upper)
-        if (pairMatch != null) {
-            val core = pairMatch.value
-                .replace("(OTC)", "")
-                .replace("OTC", "")
-                .replace(" ", "")
-                .trim()
-            return core to isOtc
-        }
-        return null
+        val trimmed = rawText.trim().uppercase()
+        if (trimmed.isEmpty() || trimmed.contains('\n') || trimmed.contains('\r')) return null
+        if (!PAIR_REGEX.matches(trimmed)) return null
+        val isOtc = trimmed.contains("OTC")
+        val core = trimmed
+            .replace("(OTC)", "")
+            .replace("OTC", "")
+            .replace(" ", "")
+            .trim()
+        return core to isOtc
     }
 }

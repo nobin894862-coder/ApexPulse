@@ -52,6 +52,13 @@ class ApexPreferencesRepository(private val context: Context) {
         val ALERT_ON_KILL_SWITCH = booleanPreferencesKey("alert_on_kill_switch")
         val ALERT_ON_FILTER_BLOCK = booleanPreferencesKey("alert_on_filter_block")
         val MAX_DAILY_LOSS_PCT = doublePreferencesKey("max_daily_loss_pct")
+        // OCR Hardening keys
+        val HIGH_CONTRAST_FALLBACK = booleanPreferencesKey("use_high_contrast_fallback")
+        val USE_CALIBRATED_ANCHORS = booleanPreferencesKey("use_calibrated_anchors")
+        val PORTRAIT_BUY_ANCHOR = stringPreferencesKey("portrait_buy_anchor")
+        val PORTRAIT_SELL_ANCHOR = stringPreferencesKey("portrait_sell_anchor")
+        val LANDSCAPE_BUY_ANCHOR = stringPreferencesKey("landscape_buy_anchor")
+        val LANDSCAPE_SELL_ANCHOR = stringPreferencesKey("landscape_sell_anchor")
     }
 
     val settings: Flow<ScannerSettings> = context.apexPrefsDataStore.data.map { prefs ->
@@ -83,14 +90,20 @@ class ApexPreferencesRepository(private val context: Context) {
             optionalSpreadBps = if (prefs[Keys.HAS_OPTIONAL_SPREAD] == true) {
                 prefs[Keys.OPTIONAL_SPREAD_BPS]
             } else null,
-            minAtrRatio = prefs[Keys.MIN_ATR_RATIO] ?: 0.0005,
+            minAtrRatio = prefs[Keys.MIN_ATR_RATIO] ?: 0.00005,
             maxAtrRatio = prefs[Keys.MAX_ATR_RATIO] ?: 0.03,
             enableEmaRsiFilter = prefs[Keys.ENABLE_EMA_RSI_FILTER] ?: true,
             alertsEnabled = prefs[Keys.ALERTS_ENABLED] ?: true,
             alertOnSignals = prefs[Keys.ALERT_ON_SIGNALS] ?: true,
             alertOnKillSwitch = prefs[Keys.ALERT_ON_KILL_SWITCH] ?: true,
             alertOnFilterBlock = prefs[Keys.ALERT_ON_FILTER_BLOCK] ?: false,
-            maxDailyLossPct = prefs[Keys.MAX_DAILY_LOSS_PCT] ?: 0.03
+            maxDailyLossPct = prefs[Keys.MAX_DAILY_LOSS_PCT] ?: 0.03,
+            useHighContrastFallback = prefs[Keys.HIGH_CONTRAST_FALLBACK] ?: true,
+            useCalibratedAnchors = prefs[Keys.USE_CALIBRATED_ANCHORS] ?: false,
+            portraitBuyAnchor = deserializeSingleRect(prefs[Keys.PORTRAIT_BUY_ANCHOR]),
+            portraitSellAnchor = deserializeSingleRect(prefs[Keys.PORTRAIT_SELL_ANCHOR]),
+            landscapeBuyAnchor = deserializeSingleRect(prefs[Keys.LANDSCAPE_BUY_ANCHOR]),
+            landscapeSellAnchor = deserializeSingleRect(prefs[Keys.LANDSCAPE_SELL_ANCHOR])
         )
     }
 
@@ -198,6 +211,41 @@ class ApexPreferencesRepository(private val context: Context) {
 
     suspend fun updateMaxDailyLossPct(pct: Double) {
         context.apexPrefsDataStore.edit { it[Keys.MAX_DAILY_LOSS_PCT] = pct.coerceIn(0.01, 0.20) }
+    }
+
+    suspend fun updateUseHighContrastFallback(enabled: Boolean) {
+        context.apexPrefsDataStore.edit { it[Keys.HIGH_CONTRAST_FALLBACK] = enabled }
+    }
+
+    suspend fun updateUseCalibratedAnchors(enabled: Boolean) {
+        context.apexPrefsDataStore.edit { it[Keys.USE_CALIBRATED_ANCHORS] = enabled }
+    }
+
+    suspend fun saveAnchorRects(
+        isLandscape: Boolean,
+        buyAnchor: NormalizedRect,
+        sellAnchor: NormalizedRect
+    ) {
+        val buyStr = serializeSingleRect(buyAnchor.clamped())
+        val sellStr = serializeSingleRect(sellAnchor.clamped())
+        context.apexPrefsDataStore.edit { prefs ->
+            if (isLandscape) {
+                prefs[Keys.LANDSCAPE_BUY_ANCHOR] = buyStr
+                prefs[Keys.LANDSCAPE_SELL_ANCHOR] = sellStr
+            } else {
+                prefs[Keys.PORTRAIT_BUY_ANCHOR] = buyStr
+                prefs[Keys.PORTRAIT_SELL_ANCHOR] = sellStr
+            }
+        }
+    }
+
+    private fun serializeSingleRect(r: NormalizedRect): String =
+        "${r.left},${r.top},${r.right},${r.bottom}"
+
+    private fun deserializeSingleRect(raw: String?): NormalizedRect? {
+        if (raw.isNullOrBlank()) return null
+        val coords = raw.split(",").mapNotNull { it.toFloatOrNull() }
+        return if (coords.size == 4) NormalizedRect(coords[0], coords[1], coords[2], coords[3]).clamped() else null
     }
 
     private fun serializeCrops(crops: Map<CropZone, NormalizedRect>): String {

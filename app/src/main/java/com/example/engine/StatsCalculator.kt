@@ -24,7 +24,15 @@ data class MarketStats(
     val breakEvenRate: Double,    // 1 / (1 + payout)
     val wilsonLower95: Double,    // 0.0..1.0
     val wilsonUpper95: Double,    // 0.0..1.0
-    val verdict: StatisticalVerdict
+    val verdict: StatisticalVerdict,
+    // Performance Edge quant metrics (normalized to fixed 1.0 unit risked per decided trade)
+    val edgePoints: Double = 0.0,         // (winRate - breakEvenRate) * 100.0
+    val expectancyPct: Double = 0.0,      // ((winRate * payout) - (lossRate * 1.0)) * 100.0
+    val profitFactor: Double? = null,     // grossWinUnits / grossLossUnits; null = N/A when 0 losses
+    val maxDrawdownPct: Double = 0.0,     // % peak-to-trough on 100.0u baseline (1.0u risk/trade)
+    val currentLosingStreak: Int = 0,
+    val maxLosingStreak: Int = 0,
+    val isSampleSufficient: Boolean = false // N >= 300
 )
 
 data class SplitComparison(
@@ -35,6 +43,7 @@ data class SplitComparison(
 object StatsCalculator {
 
     private const val Z_95 = 1.959963984540054
+    private const val DD_BASELINE_UNITS = 100.0
 
     /**
      * Exact break-even win rate: BE = 1 / (1 + payout)
@@ -60,6 +69,7 @@ object StatsCalculator {
     }
 
     fun calculate(trades: List<TradeResultEntity>, fallbackPayoutPercent: Double = 85.0): MarketStats {
+        val chronological = trades.sortedBy { it.timestampMs }
         var wins = 0
         var losses = 0
         var draws = 0
@@ -68,17 +78,40 @@ object StatsCalculator {
         var payoutSum = 0.0
         var payoutCount = 0
 
-        for (t in trades) {
+        var grossWinUnits = 0.0
+        var grossLossUnits = 0.0
+        var equityUnits = DD_BASELINE_UNITS
+        var peakEquityUnits = DD_BASELINE_UNITS
+        var maxDrawdownPct = 0.0
+        var runningLossStreak = 0
+        var maxLossStreak = 0
+
+        for (t in chronological) {
             when (t.result) {
                 "WIN" -> {
                     wins++
+                    val payoutDec = (t.payoutPercent / 100.0).coerceAtLeast(0.0)
                     payoutSum += t.payoutPercent
                     payoutCount++
+                    grossWinUnits += payoutDec
+                    equityUnits += payoutDec
+                    if (equityUnits > peakEquityUnits) {
+                        peakEquityUnits = equityUnits
+                    }
+                    runningLossStreak = 0
                 }
                 "LOSS" -> {
                     losses++
                     payoutSum += t.payoutPercent
                     payoutCount++
+                    grossLossUnits += 1.0
+                    equityUnits -= 1.0
+                    if (peakEquityUnits > 0.0) {
+                        val ddPct = ((peakEquityUnits - equityUnits) / peakEquityUnits) * 100.0
+                        if (ddPct > maxDrawdownPct) maxDrawdownPct = ddPct
+                    }
+                    runningLossStreak++
+                    if (runningLossStreak > maxLossStreak) maxLossStreak = runningLossStreak
                 }
                 "DRAW" -> draws++
                 "VOID" -> voids++
@@ -86,11 +119,35 @@ object StatsCalculator {
             }
         }
 
+        // Current consecutive losing streak from most recent decided trade backward
+        var currentLossStreak = 0
+        for (i in chronological.lastIndex downTo 0) {
+            when (chronological[i].result) {
+                "LOSS" -> currentLossStreak++
+                "WIN" -> break
+                else -> continue // skip DRAW / VOID / PENDING
+            }
+        }
+
         val decided = wins + losses
         val winRate = if (decided > 0) wins.toDouble() / decided.toDouble() else 0.0
+        val lossRate = if (decided > 0) losses.toDouble() / decided.toDouble() else 0.0
         val avgPayout = if (payoutCount > 0) payoutSum / payoutCount else fallbackPayoutPercent
+        val avgPayoutDecimal = avgPayout / 100.0
         val breakEven = computeBreakEven(avgPayout)
         val (lower, upper) = computeWilson95(wins, decided)
+
+        val edgePoints = if (decided > 0) (winRate - breakEven) * 100.0 else 0.0
+        val expectancyPct = if (decided > 0) {
+            ((winRate * avgPayoutDecimal) - (lossRate * 1.0)) * 100.0
+        } else {
+            0.0
+        }
+        val profitFactor: Double? = when {
+            decided == 0 -> null
+            grossLossUnits <= 0.0 -> null // N/A when zero losses
+            else -> grossWinUnits / grossLossUnits
+        }
 
         val verdict = when {
             decided < 300 -> StatisticalVerdict.INSUFFICIENT_DATA
@@ -111,7 +168,14 @@ object StatsCalculator {
             breakEvenRate = breakEven,
             wilsonLower95 = lower,
             wilsonUpper95 = upper,
-            verdict = verdict
+            verdict = verdict,
+            edgePoints = edgePoints,
+            expectancyPct = expectancyPct,
+            profitFactor = profitFactor,
+            maxDrawdownPct = maxDrawdownPct.coerceIn(0.0, 100.0),
+            currentLosingStreak = currentLossStreak,
+            maxLosingStreak = maxLossStreak,
+            isSampleSufficient = decided >= 300
         )
     }
 

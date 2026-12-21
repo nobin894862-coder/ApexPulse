@@ -42,7 +42,8 @@ class CompositeStrategyEvaluator {
         closedCandles: List<ClosedCandle>,
         nowWallMs: Long,
         settings: ScannerSettings,
-        enforceCandleFreshness: Boolean = true
+        enforceCandleFreshness: Boolean = true,
+        isOtc: Boolean = false
     ): StrategyEvaluationOutput {
         val nanoStart = System.nanoTime()
 
@@ -100,7 +101,9 @@ class CompositeStrategyEvaluator {
             midPrice = latestPrice,
             optionalSpreadBps = settings.optionalSpreadBps,
             indicators = indicators,
-            nowWallMs = nowWallMs
+            nowWallMs = nowWallMs,
+            closedCandleCount = validClosed.size,
+            isOtc = isOtc
         )
 
         if (filterDecision is FilterDecision.Rejected) {

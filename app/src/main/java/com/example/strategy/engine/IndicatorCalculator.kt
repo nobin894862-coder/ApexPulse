@@ -185,7 +185,7 @@ object IndicatorCalculator {
     fun classifyMarketRegime(
         snapshot: IndicatorSnapshot,
         currentPrice: Double,
-        minAtrRatio: Double = 0.0005,
+        minAtrRatio: Double = 0.00005,
         maxAtrRatio: Double = 0.03
     ): MarketRegime {
         if (!currentPrice.isFinite() || currentPrice <= 0.0) return MarketRegime.LOW_LIQUIDITY

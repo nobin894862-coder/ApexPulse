@@ -279,6 +279,15 @@ fun ScannerScreen(
                             val bannerFg: Color
                             val bannerText: String
                             when {
+                                liveState.isServiceRunning && !liveState.isPaused && !liveState.isOnChart -> {
+                                    bannerBg = AmberWarnDim
+                                    bannerFg = AmberWarn
+                                    bannerText = if (liveState.isAppInForeground) {
+                                        "ApexPulse খোলা আছে — বাবল লুকানো ও স্ক্যান বিরত"
+                                    } else {
+                                        "NOT_ON_CHART — Quotex চার্ট খোলা নেই"
+                                    }
+                                }
                                 liveState.signal == SignalType.STALE -> {
                                     bannerBg = CrimsonBearDim
                                     bannerFg = AmberWarn
@@ -289,7 +298,8 @@ fun ScannerScreen(
                                     bannerFg = CrimsonBear
                                     bannerText = stringResource(R.string.label_risk_blocked)
                                 }
-                                liveState.hasEntryCall && (liveState.signal == SignalType.UP || liveState.signal == SignalType.DOWN) -> {
+                                liveState.isOnChart && liveState.hasEntryCall &&
+                                    (liveState.signal == SignalType.UP || liveState.signal == SignalType.DOWN) -> {
                                     bannerBg = if (liveState.signal == SignalType.UP) EmeraldBull else CrimsonBear
                                     bannerFg = InkOnAccent
                                     bannerText = "${stringResource(R.string.label_entry_now)} (${liveState.signal.asciiLabel})"
@@ -405,6 +415,34 @@ fun ScannerScreen(
                                             text = if (liveState.signalExpiresAtWallMs > 0L) "TTL ${ttlRemainingSec}s" else "TTL --",
                                             style = MonoTextStyles.microMetric,
                                             color = if (ttlRemainingSec > 0L) EmeraldBull else InkMuted
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("ocr_hardening_status_row"),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "ANCHOR: ${liveState.anchorStatus}",
+                                            style = MonoTextStyles.microMetric.copy(fontWeight = FontWeight.Bold),
+                                            color = if (liveState.isOnChart) EmeraldBull else AmberWarn
+                                        )
+                                        Text(
+                                            text = "MASK: ${liveState.priceMaskMode}",
+                                            style = MonoTextStyles.microMetric,
+                                            color = when (liveState.priceMaskMode) {
+                                                "BLUE" -> CyanPulse
+                                                "FALLBACK" -> AmberWarn
+                                                else -> InkMuted
+                                            }
+                                        )
+                                        val dpLabel = liveState.lockedDecimals?.let { " • ${it}DP" } ?: ""
+                                        Text(
+                                            text = "VOTE: ${liveState.consensusVotes}/3$dpLabel",
+                                            style = MonoTextStyles.microMetric,
+                                            color = if (liveState.consensusState == "LOCKED") EmeraldBull else InkSecondary
                                         )
                                     }
                                     Row(

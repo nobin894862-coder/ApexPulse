@@ -37,14 +37,20 @@ import com.example.data.local.TradeResultEntity
 import com.example.data.prefs.ApexPreferencesRepository
 import com.example.data.repository.ApexDataRepository
 import com.example.domain.CropZone
+import com.example.domain.NormalizedRect
 import com.example.domain.ScannerSettings
 import com.example.domain.SignalType
 import com.example.domain.WorkflowStage
 import com.example.engine.CandleAnalyzer
+import com.example.engine.ConsensusResult
 import com.example.engine.MlKitOcrEngine
+import com.example.engine.PriceMaskMode
 import com.example.engine.PriceParseResult
 import com.example.engine.PriceSanityParser
+import com.example.engine.QuotexAnchorDetector
+import com.example.engine.ScreenCoordinateMapper
 import com.example.engine.SignalEngine
+import com.example.engine.TemporalConsensusVoter
 import com.example.execution.guard.ExecutionGuard
 import com.example.storage.backup.BackupManager
 import com.example.storage.entity.CandleEntity
@@ -90,8 +96,10 @@ class ApexScannerService : Service() {
     private lateinit var prefsRepo: ApexPreferencesRepository
     private lateinit var dataRepo: ApexDataRepository
     private lateinit var bubbleController: FloatingBubbleController
+    private lateinit var liveOverlayController: LiveCalibrationOverlayController
     private lateinit var alertDispatcher: ApexAlertDispatcher
     private val ocrEngine = MlKitOcrEngine()
+    private val consensusVoter = TemporalConsensusVoter()
     private val signalEngine = SignalEngine()
     private val candleAggregator = ClosedCandleAggregator()
     private val strategyEvaluator = CompositeStrategyEvaluator()
@@ -133,6 +141,26 @@ class ApexScannerService : Service() {
         prefsRepo = ApexPreferencesRepository(applicationContext)
         dataRepo = ApexDataRepository(ApexDatabase.getInstance(applicationContext))
         bubbleController = FloatingBubbleController(applicationContext)
+        liveOverlayController = LiveCalibrationOverlayController(
+            context = applicationContext,
+            onTestOcrRequested = { isLandscape, draftCrops ->
+                runLiveCalibrationTestOcr(isLandscape, draftCrops)
+            },
+            onSaveAndHide = { isLandscape, finalCrops ->
+                saveLiveCalibrationAndHide(isLandscape, finalCrops)
+            },
+            onCancel = {
+                cancelLiveCalibration()
+            },
+            onQuickPeekFinished = {
+                ScannerSessionHub.update {
+                    it.copy(
+                        isQuickPeeking = false,
+                        isCaptureMasked = it.isPaused || it.isMenuExpanded || it.isAppInForeground || it.isLiveCalibrating
+                    )
+                }
+            }
+        )
         alertDispatcher = ApexAlertDispatcher(applicationContext)
 
         val backupManager = BackupManager(File(filesDir, "backups"))
@@ -176,6 +204,12 @@ class ApexScannerService : Service() {
                 ScannerSessionHub.update { it.copy(tickRecorderEnabled = enabled) }
             }
         }
+        ScannerSessionHub.onStartLiveCalibrationRequested = {
+            mainHandler.post { startLiveCalibration() }
+        }
+        ScannerSessionHub.onQuickPeekRequested = {
+            mainHandler.post { triggerQuickPeek() }
+        }
 
         settingsJob = serviceScope.launch {
             prefsRepo.settings.collect { settings ->
@@ -191,6 +225,10 @@ class ApexScannerService : Service() {
 
         stateRenderJob = serviceScope.launch(Dispatchers.Main) {
             ScannerSessionHub.state.collect { state ->
+                if (state.isAppInForeground && (liveOverlayController.isEditorShowing || liveOverlayController.isQuickPeekShowing)) {
+                    liveOverlayController.hideAll()
+                    ScannerSessionHub.update { it.copy(isLiveCalibrating = false, isQuickPeeking = false) }
+                }
                 bubbleController.update(state)
             }
         }
@@ -280,16 +318,15 @@ class ApexScannerService : Service() {
     }
 
     private fun setupVirtualDisplay() {
-        val metrics = DisplayMetrics()
         val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        @Suppress("DEPRECATION")
-        wm.defaultDisplay.getRealMetrics(metrics)
+        val (fullW, fullH) = ScreenCoordinateMapper.getFullDisplayBounds(wm)
+        val dpi = resources.displayMetrics.densityDpi
 
-        // Downscale capture gently to lower OCR latency while keeping digits razor-sharp
-        val scale = if (metrics.widthPixels > 1080) 0.75f else 1.0f
-        val width = (metrics.widthPixels * scale).toInt().coerceAtLeast(360)
-        val height = (metrics.heightPixels * scale).toInt().coerceAtLeast(640)
-        val dpi = metrics.densityDpi
+        // Downscale capture gently to lower OCR latency while keeping exact physical aspect ratio
+        val maxSide = maxOf(fullW, fullH)
+        val scale = if (minOf(fullW, fullH) > 1080 || maxSide > 2400) 0.75f else 1.0f
+        val width = (fullW * scale).toInt().coerceAtLeast(360)
+        val height = (fullH * scale).toInt().coerceAtLeast(360)
 
         imageReader?.close()
         imageReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
@@ -305,6 +342,222 @@ class ApexScannerService : Service() {
             null,
             mainHandler
         )
+        val isLand = ScreenCoordinateMapper.isLandscape(fullW, fullH)
+        ScannerSessionHub.update { it.copy(lastOrientationIsLandscape = isLand) }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (!ScannerSessionHub.state.value.isServiceRunning) return
+        val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        val (fullW, fullH) = ScreenCoordinateMapper.getFullDisplayBounds(wm)
+        val isLand = ScreenCoordinateMapper.isLandscape(fullW, fullH)
+
+        // Rebuild VirtualDisplay to match rotated physical WindowMetrics.bounds
+        setupVirtualDisplay()
+        consensusVoter.reset(clearPairLock = false)
+
+        // Pause cleanly as NOT_ON_CHART until next anchor check confirms rotated Buy/Sell buttons
+        ScannerSessionHub.update {
+            it.copy(
+                isOnChart = false,
+                anchorStatus = "NOT_ON_CHART",
+                hasEntryCall = false,
+                signalExpiresAtWallMs = 0L,
+                lastOrientationIsLandscape = isLand,
+                signalReason = "স্ক্রিন রোটেশন — নতুন অ্যানকর যাচাই হচ্ছে"
+            )
+        }
+
+        mainHandler.post {
+            if (liveOverlayController.isQuickPeekShowing) {
+                liveOverlayController.hideQuickPeek(notifyFinished = true)
+            }
+            if (liveOverlayController.isEditorShowing) {
+                val crops = if (isLand) latestSettings.landscapeCrops else latestSettings.portraitCrops
+                liveOverlayController.showEditor(isLand, crops)
+            }
+        }
+    }
+
+    private fun startLiveCalibration() {
+        if (!Settings.canDrawOverlays(this)) return
+        val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        val (fullW, fullH) = ScreenCoordinateMapper.getFullDisplayBounds(wm)
+        val isLand = ScreenCoordinateMapper.isLandscape(fullW, fullH)
+        val profile = if (isLand) latestSettings.landscapeCrops else latestSettings.portraitCrops
+
+        ScannerSessionHub.update {
+            it.copy(
+                isLiveCalibrating = true,
+                isQuickPeeking = false,
+                isMenuExpanded = false,
+                isCaptureMasked = true,
+                hasEntryCall = false,
+                lastOrientationIsLandscape = isLand,
+                signalReason = "লাইভ বক্স এডিট চালু — স্ক্যান বিরত"
+            )
+        }
+        liveOverlayController.showEditor(isLand, profile)
+    }
+
+    private fun cancelLiveCalibration() {
+        liveOverlayController.hideEditor()
+        ScannerSessionHub.update {
+            it.copy(
+                isLiveCalibrating = false,
+                isCaptureMasked = it.isPaused || it.isMenuExpanded || it.isAppInForeground,
+                signalReason = "লাইভ এডিট বাতিল — স্ক্যানিং পুনরায় চালু"
+            )
+        }
+    }
+
+    private fun saveLiveCalibrationAndHide(
+        isLandscape: Boolean,
+        crops: Map<CropZone, NormalizedRect>
+    ) {
+        // Immediately update in-memory settings so the very next hidden capture uses exact saved coords
+        latestSettings = if (isLandscape) {
+            latestSettings.copy(landscapeCrops = crops)
+        } else {
+            latestSettings.copy(portraitCrops = crops)
+        }
+        consensusVoter.reset(clearPairLock = false)
+        serviceScope.launch(Dispatchers.IO) {
+            prefsRepo.saveCrops(isLandscape, crops)
+        }
+        ScannerSessionHub.update {
+            it.copy(
+                isLiveCalibrating = false,
+                isCaptureMasked = it.isPaused || it.isMenuExpanded || it.isAppInForeground,
+                signalReason = if (isLandscape) {
+                    "LANDSCAPE বক্স সেভ ও হাইড — সাইলেন্ট স্ক্যানিং চালু"
+                } else {
+                    "PORTRAIT বক্স সেভ ও হাইড — সাইলেন্ট স্ক্যানিং চালু"
+                }
+            )
+        }
+    }
+
+    private fun triggerQuickPeek() {
+        if (!Settings.canDrawOverlays(this)) return
+        if (liveOverlayController.isEditorShowing) return
+        val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        val (fullW, fullH) = ScreenCoordinateMapper.getFullDisplayBounds(wm)
+        val isLand = ScreenCoordinateMapper.isLandscape(fullW, fullH)
+        val profile = if (isLand) latestSettings.landscapeCrops else latestSettings.portraitCrops
+
+        ScannerSessionHub.update {
+            it.copy(
+                isQuickPeeking = true,
+                isCaptureMasked = true,
+                lastOrientationIsLandscape = isLand
+            )
+        }
+        liveOverlayController.showQuickPeek(profile, durationMs = 3000L)
+    }
+
+    /**
+     * Single-frame live Test OCR:
+     * 1) Temporarily hides all 5 borders + toolbar so overlay lines never pollute OCR.
+     * 2) Waits for compositor refresh and grabs 1 clean MediaProjection frame.
+     * 3) Runs anchor check + HSV mask + strict regex validation.
+     * 4) Restores borders + prints parsed readout cleanly inside the toolbar.
+     */
+    private fun runLiveCalibrationTestOcr(
+        isLandscape: Boolean,
+        draftCrops: Map<CropZone, NormalizedRect>
+    ) {
+        liveOverlayController.setTestOcrRunning(true)
+        serviceScope.launch {
+            withContext(Dispatchers.Main) {
+                liveOverlayController.setCaptureHidden(true)
+            }
+            // Drain any stale frame captured while overlay borders were still visible
+            acquireLatestBitmap()?.recycle()
+            // Wait for WindowManager compositor to flush a clean border-free display buffer
+            delay(260L)
+
+            var bitmap: Bitmap? = null
+            for (attempt in 0 until 4) {
+                bitmap = acquireLatestBitmap()
+                if (bitmap != null) break
+                delay(90L)
+            }
+
+            withContext(Dispatchers.Main) {
+                liveOverlayController.setCaptureHidden(false)
+            }
+
+            if (bitmap == null) {
+                withContext(Dispatchers.Main) {
+                    liveOverlayController.showTestOcrStatus(
+                        "ক্যাপচার ফ্রেম পাওয়া যায়নি — আবার চেষ্টা করুন",
+                        isOk = false
+                    )
+                }
+                return@launch
+            }
+
+            val summary: Pair<String, Boolean> = try {
+                val frameIsLand = ScreenCoordinateMapper.isLandscape(bitmap.width, bitmap.height)
+                val settings = latestSettings
+                val anchor = QuotexAnchorDetector.detect(
+                    fullFrame = bitmap,
+                    isLandscape = frameIsLand,
+                    useCalibratedAnchors = settings.useCalibratedAnchors,
+                    calibratedBuyRect = if (frameIsLand) settings.landscapeBuyAnchor else settings.portraitBuyAnchor,
+                    calibratedSellRect = if (frameIsLand) settings.landscapeSellAnchor else settings.portraitSellAnchor
+                )
+
+                val priceCrop = draftCrops[CropZone.PRICE]?.let { ocrEngine.cropZone(bitmap, it) }
+                val payoutCrop = draftCrops[CropZone.PAYOUT]?.let { ocrEngine.cropZone(bitmap, it) }
+                val timerCrop = draftCrops[CropZone.TIMER]?.let { ocrEngine.cropZone(bitmap, it) }
+                val pairCrop = draftCrops[CropZone.PAIR]?.let { ocrEngine.cropZone(bitmap, it) }
+
+                val (rawPrice, maskResult) = priceCrop?.let {
+                    ocrEngine.recognizeMaskedPrice(
+                        rawPriceCrop = it,
+                        allowHighContrastFallback = settings.useHighContrastFallback,
+                        keepPreviewBitmap = false
+                    )
+                } ?: ("" to com.example.engine.MaskedCropResult(null, PriceMaskMode.NONE, 0, 0, 0))
+                val rawPayout = payoutCrop?.let { ocrEngine.recognizePreprocessedText(it) } ?: ""
+                val rawTimer = timerCrop?.let { ocrEngine.recognizePreprocessedText(it) } ?: ""
+                val rawPair = pairCrop?.let { ocrEngine.recognizePreprocessedText(it) } ?: ""
+
+                priceCrop?.recycle()
+                payoutCrop?.recycle()
+                timerCrop?.recycle()
+                pairCrop?.recycle()
+
+                val parsedPrice = PriceSanityParser.parsePrice(rawPrice)
+                val parsedPayout = PriceSanityParser.parsePayoutPercent(rawPayout)
+                val parsedTimer = PriceSanityParser.parseTimerSeconds(rawTimer)
+                val parsedPair = PriceSanityParser.parsePair(rawPair)
+
+                val priceLabel = when (parsedPrice) {
+                    is PriceParseResult.Valid -> parsedPrice.rawFormatted
+                    is PriceParseResult.Rejected -> "ERR(${parsedPrice.reason})"
+                }
+                val pairLabel = parsedPair?.first ?: "--"
+                val payoutLabel = parsedPayout?.let { "$it%" } ?: "--"
+                val timerLabel = parsedTimer?.let { "${it}s" } ?: "--"
+                val modeTag = if (isLandscape) "LAND" else "PORT"
+                val anchorTag = if (anchor.isOnChart) "OK" else "NOT_ON_CHART"
+                val ok = anchor.isOnChart && parsedPrice is PriceParseResult.Valid
+
+                "[$modeTag] Pair:$pairLabel | Pay:$payoutLabel | T:$timerLabel\nPrice:$priceLabel | Mask:${maskResult.maskMode.shortLabel} | Anchor:$anchorTag" to ok
+            } catch (e: Exception) {
+                "OCR ত্রুটি: ${e.message ?: "unknown"}" to false
+            } finally {
+                bitmap.recycle()
+            }
+
+            withContext(Dispatchers.Main) {
+                liveOverlayController.showTestOcrStatus(summary.first, isOk = summary.second)
+            }
+        }
     }
 
     private fun startScanLoop() {
@@ -315,15 +568,51 @@ class ApexScannerService : Service() {
                 val frameStartMs = System.currentTimeMillis()
                 val currentState = ScannerSessionHub.state.value
 
-                if (currentState.isPaused || currentState.isMenuExpanded) {
+                if (currentState.health.isHalted) {
                     ScannerSessionHub.update {
                         it.copy(
                             isCaptureMasked = true,
                             hasEntryCall = false,
-                            signalReason = "মেনু খোলা/বিরতি — স্ক্যান মাস্ক করা আছে"
+                            signalExpiresAtWallMs = 0L,
+                            signalReason = it.health.haltReason.ifEmpty { "HALTED — Reset & Resume চাপুন" }
                         )
                     }
-                    delay(400L)
+                    delay(450L)
+                    continue
+                }
+
+                if (currentState.isAppInForeground) {
+                    consensusVoter.reset(clearPairLock = false)
+                    ScannerSessionHub.update {
+                        it.copy(
+                            isCaptureMasked = true,
+                            isOnChart = false,
+                            anchorStatus = "PAUSED_IN_APP",
+                            hasEntryCall = false,
+                            signalExpiresAtWallMs = 0L,
+                            lastOcrLockReason = "PAUSED_IN_APP",
+                            signalReason = "ApexPulse খোলা আছে — বাবল লুকানো ও স্ক্যান বিরত"
+                        )
+                    }
+                    delay(450L)
+                    continue
+                }
+
+                if (currentState.isPaused || currentState.isMenuExpanded ||
+                    currentState.isLiveCalibrating || currentState.isQuickPeeking
+                ) {
+                    ScannerSessionHub.update {
+                        it.copy(
+                            isCaptureMasked = true,
+                            hasEntryCall = false,
+                            signalReason = when {
+                                it.isLiveCalibrating -> "লাইভ বক্স এডিট চালু — স্ক্যান বিরত"
+                                it.isQuickPeeking -> "বক্স প্রিভিউ (৩ সে.) — স্ক্যান মাস্কড"
+                                else -> "মেনু খোলা/বিরতি — স্ক্যান মাস্ক করা আছে"
+                            }
+                        )
+                    }
+                    delay(350L)
                     continue
                 }
 
@@ -402,10 +691,39 @@ class ApexScannerService : Service() {
     }
 
     private suspend fun processFrame(fullFrame: Bitmap, captureStartMs: Long) {
-        val isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val isLandscape = ScreenCoordinateMapper.isLandscape(fullFrame.width, fullFrame.height)
         val settings = latestSettings
         val crops = if (isLandscape) settings.landscapeCrops else settings.portraitCrops
         val prevState = ScannerSessionHub.state.value
+
+        // Stage 4: Pre-OCR Quotex Anchor Detection (Green Buy & Red Sell buttons)
+        val anchorResult = QuotexAnchorDetector.detect(
+            fullFrame = fullFrame,
+            isLandscape = isLandscape,
+            useCalibratedAnchors = settings.useCalibratedAnchors,
+            calibratedBuyRect = if (isLandscape) settings.landscapeBuyAnchor else settings.portraitBuyAnchor,
+            calibratedSellRect = if (isLandscape) settings.landscapeSellAnchor else settings.portraitSellAnchor
+        )
+        if (!anchorResult.isOnChart) {
+            consensusVoter.reset(clearPairLock = false)
+            ScannerSessionHub.update {
+                it.copy(
+                    isCaptureMasked = true,
+                    isOnChart = false,
+                    anchorStatus = "NOT_ON_CHART",
+                    signal = SignalType.WAIT,
+                    hasEntryCall = false,
+                    signalExpiresAtWallMs = 0L,
+                    priceMaskMode = PriceMaskMode.NONE.shortLabel,
+                    consensusVotes = 0,
+                    consensusState = "WAITING_VOTES",
+                    lastOcrLockReason = "NOT_ON_CHART",
+                    signalReason = "NOT_ON_CHART — Buy/Sell অ্যানকর পাওয়া যায়নি, OCR বিরত",
+                    lastUpdatedMs = System.currentTimeMillis()
+                )
+            }
+            return
+        }
 
         // 1. Crop isolated zones — never touch Quotex Buy/Sell button areas
         val priceCrop = crops[CropZone.PRICE]?.let { ocrEngine.cropZone(fullFrame, it) }
@@ -414,10 +732,18 @@ class ApexScannerService : Service() {
         val pairCrop = crops[CropZone.PAIR]?.let { ocrEngine.cropZone(fullFrame, it) }
         val chartCrop = crops[CropZone.CHART]?.let { ocrEngine.cropZone(fullFrame, it) }
 
-        val rawPrice = priceCrop?.let { ocrEngine.recognizeText(it) } ?: ""
-        val rawPayout = payoutCrop?.let { ocrEngine.recognizeText(it) } ?: ""
-        val rawTimer = timerCrop?.let { ocrEngine.recognizeText(it) } ?: ""
-        val rawPair = pairCrop?.let { ocrEngine.recognizeText(it) } ?: ""
+        // Stage 1: Targeted HSV blue pill masking + upscaling + binary thresholding (zero direct raw ML Kit)
+        val (rawPrice, priceMaskResult) = priceCrop?.let {
+            ocrEngine.recognizeMaskedPrice(
+                rawPriceCrop = it,
+                allowHighContrastFallback = settings.useHighContrastFallback,
+                keepPreviewBitmap = false
+            )
+        } ?: ("" to com.example.engine.MaskedCropResult(null, PriceMaskMode.NONE, 0, 0, 0))
+
+        val rawPayout = payoutCrop?.let { ocrEngine.recognizePreprocessedText(it) } ?: ""
+        val rawTimer = timerCrop?.let { ocrEngine.recognizePreprocessedText(it) } ?: ""
+        val rawPair = pairCrop?.let { ocrEngine.recognizePreprocessedText(it) } ?: ""
 
         val candleMetrics = chartCrop?.let { CandleAnalyzer.analyzeLatestCandle(it) }
             ?: CandleAnalyzer.analyzeLatestCandle(fullFrame)
@@ -428,37 +754,130 @@ class ApexScannerService : Service() {
         pairCrop?.recycle()
         chartCrop?.recycle()
 
-        // 2. Parse isolated fields with strict payout/price separation
+        // Stage 2: Strict Regex & Grammar Locking
         val parsedPayout = PriceSanityParser.parsePayoutPercent(rawPayout) ?: prevState.payoutPercent
         val parsedTimer = PriceSanityParser.parseTimerSeconds(rawTimer) ?: prevState.candleSecondsRemaining
         val parsedPair = PriceSanityParser.parsePair(rawPair)
         val pairName = parsedPair?.first ?: prevState.pair
         val isOtc = parsedPair?.second ?: prevState.isOtc
+        consensusVoter.syncPair(pairName)
 
         var validPrice = prevState.lastValidPrice
         var rejectCountDelta = 0
-        when (val result = PriceSanityParser.parsePrice(rawPrice, prevState.lastValidPrice, parsedPayout)) {
-            is PriceParseResult.Valid -> {
-                validPrice = result.price
-            }
-            is PriceParseResult.Rejected -> {
-                rejectCountDelta = 1
-                // Non-blocking enqueue via AsyncAuditWriter (never stalls OCR hot path)
-                ocrErrorWriter.tryEnqueue(
-                    OcrErrorLogEntity(
-                        timestampMs = System.currentTimeMillis(),
-                        zoneName = CropZone.PRICE.label,
-                        rawText = result.rawText.take(120),
-                        reason = result.reason,
-                        previousValidPrice = prevState.lastValidPrice
-                    )
+        var consensusVotes = prevState.consensusVotes
+        var consensusStateLabel = "WAITING_VOTES"
+        var ocrLockReason = "OK"
+
+        if (priceMaskResult.maskMode == PriceMaskMode.NONE) {
+            rejectCountDelta = 1
+            ocrLockReason = "MASK_NO_PILL"
+            consensusStateLabel = "MASK_EMPTY"
+            ocrErrorWriter.tryEnqueue(
+                OcrErrorLogEntity(
+                    timestampMs = System.currentTimeMillis(),
+                    zoneName = CropZone.PRICE.label,
+                    rawText = "",
+                    reason = "MASK_NO_PILL",
+                    previousValidPrice = prevState.lastValidPrice
                 )
+            )
+        } else {
+            when (val result = PriceSanityParser.parsePrice(
+                rawText = rawPrice,
+                previousValidPrice = prevState.lastValidPrice,
+                lastKnownPayout = parsedPayout,
+                lockedDecimals = consensusVoter.currentLockedDecimals()
+            )) {
+                is PriceParseResult.Valid -> {
+                    // Stage 3: 3-frame Temporal Consensus Voting + 0.5% Outlier Rejection + Auto-Recovery
+                    when (val vote = consensusVoter.submit(
+                        pair = pairName,
+                        price = result.price,
+                        formatted = result.rawFormatted,
+                        decimalCount = result.decimalCount
+                    )) {
+                        is ConsensusResult.Accepted -> {
+                            validPrice = vote.price
+                            consensusVotes = vote.votes
+                            consensusStateLabel = "LOCKED"
+                            ocrLockReason = if (vote.lockedDecimals != null) {
+                                "LOCKED_${vote.lockedDecimals}DP"
+                            } else {
+                                "CONSENSUS_${vote.votes}/3"
+                            }
+                            val frameLag = (System.currentTimeMillis() - captureStartMs).coerceAtLeast(1L)
+                            ScannerSessionHub.diagnosticsTracker.recordAcceptedFrame(frameLag, captureStartMs)
+                        }
+                        is ConsensusResult.Pending -> {
+                            consensusVotes = vote.votes
+                            consensusStateLabel = "WAITING_VOTES"
+                            ocrLockReason = "CONSENSUS_PENDING (${vote.votes}/3)"
+                            ScannerSessionHub.diagnosticsTracker.recordConsensusReject("CONSENSUS_PENDING_${vote.votes}/3")
+                        }
+                        is ConsensusResult.OutlierDropped -> {
+                            rejectCountDelta = 1
+                            consensusVotes = 0
+                            consensusStateLabel = "OUTLIER_DROPPED"
+                            ocrLockReason = "${vote.reason} (${vote.consecutiveOutliers}/5)"
+                            ScannerSessionHub.diagnosticsTracker.recordOutlierDrop(vote.reason)
+                            ocrErrorWriter.tryEnqueue(
+                                OcrErrorLogEntity(
+                                    timestampMs = System.currentTimeMillis(),
+                                    zoneName = CropZone.PRICE.label,
+                                    rawText = result.rawFormatted,
+                                    reason = vote.reason,
+                                    previousValidPrice = vote.bufferMean
+                                )
+                            )
+                        }
+                        is ConsensusResult.BufferReset -> {
+                            rejectCountDelta = 1
+                            consensusVotes = 1
+                            consensusStateLabel = "BUFFER_RESET"
+                            ocrLockReason = vote.reason
+                            ScannerSessionHub.diagnosticsTracker.recordOutlierDrop(vote.reason)
+                            ocrErrorWriter.tryEnqueue(
+                                OcrErrorLogEntity(
+                                    timestampMs = System.currentTimeMillis(),
+                                    zoneName = CropZone.PRICE.label,
+                                    rawText = vote.newSeedFormatted,
+                                    reason = vote.reason,
+                                    previousValidPrice = prevState.lastValidPrice
+                                )
+                            )
+                        }
+                    }
+                }
+                is PriceParseResult.Rejected -> {
+                    rejectCountDelta = 1
+                    ocrLockReason = result.reason
+                    consensusStateLabel = "REGEX_REJECTED"
+                    ScannerSessionHub.diagnosticsTracker.recordConsensusReject(result.reason)
+                    ocrErrorWriter.tryEnqueue(
+                        OcrErrorLogEntity(
+                            timestampMs = System.currentTimeMillis(),
+                            zoneName = CropZone.PRICE.label,
+                            rawText = result.rawText.take(120),
+                            reason = result.reason,
+                            previousValidPrice = prevState.lastValidPrice
+                        )
+                    )
+                }
             }
         }
 
-        // 3. Measure capture-to-display latency for LatencyGuard
+        // 3. Measure capture-to-display latency for LatencyGuard & rolling p95 diagnostics
         val nowWallMs = System.currentTimeMillis()
         val latencyMs = (nowWallMs - captureStartMs).coerceAtLeast(1L)
+        ScannerSessionHub.diagnosticsTracker.recordLagSample(latencyMs)
+        if (latencyMs > settings.maxLatencyMs) {
+            ScannerSessionHub.diagnosticsTracker.recordStaleDrop("LATENCY_${latencyMs}MS")
+        }
+        val totalSaved = tickWriter.flushedCount + ocrErrorWriter.flushedCount +
+            filterAuditWriter.flushedCount + candleWriter.flushedCount
+        val totalLost = tickWriter.droppedCount + ocrErrorWriter.droppedCount +
+            filterAuditWriter.droppedCount + candleWriter.droppedCount
+        ScannerSessionHub.diagnosticsTracker.recordAuditWriterStats(totalSaved, totalLost)
         val consecutiveLosses = withContext(Dispatchers.IO) { dataRepo.computeConsecutiveLosses() }
 
         // Push validated tick into Module 2 ClosedCandleAggregator
@@ -515,7 +934,8 @@ class ApexScannerService : Service() {
                 closedCandles = closedCandles,
                 nowWallMs = nowWallMs,
                 settings = settings,
-                enforceCandleFreshness = closedCandles.isNotEmpty()
+                enforceCandleFreshness = closedCandles.isNotEmpty(),
+                isOtc = isOtc
             )
         } else null
 
@@ -579,6 +999,7 @@ class ApexScannerService : Service() {
                 alertDispatcher.sendFilterWarningAlert(rej.code, rej.reason)
             }
         } else {
+            alertDispatcher.recordFilterStatePassed()
             finalSignal = eval.signal
             finalHasEntry = eval.hasEntryCall && mod2?.strategySignal != null
             finalReason = eval.reason
@@ -644,7 +1065,21 @@ class ApexScannerService : Service() {
                 inferenceDurationMs = mod2?.inferenceDurationMs ?: 0.0,
                 isBudgetExceeded = mod2?.isBudgetExceeded ?: false,
                 signalExpiresAtWallMs = expiresAtWallMs,
-                closedCandleCount = closedCandles.size
+                closedCandleCount = closedCandles.size,
+                isOnChart = true,
+                anchorStatus = "OK",
+                priceMaskMode = priceMaskResult.maskMode.shortLabel,
+                consensusVotes = consensusVotes,
+                consensusState = consensusStateLabel,
+                lockedDecimals = consensusVoter.currentLockedDecimals(),
+                lastOcrLockReason = ocrLockReason,
+                newsBlackoutBypassedForOtc = settings.isNewsBlackoutActive && isOtc,
+                health = ScannerSessionHub.diagnosticsTracker.snapshot(
+                    isServiceRunning = it.isServiceRunning,
+                    isOnChart = true,
+                    isStale = finalSignal == SignalType.STALE,
+                    isPaused = it.isPaused
+                )
             )
         }
 
@@ -832,6 +1267,7 @@ class ApexScannerService : Service() {
     private fun stopScanner() {
         scanLoopJob?.cancel()
         ttlWatchJob?.cancel()
+        consensusVoter.reset(clearPairLock = true)
         // Flush any buffered audit/tick/candle items and save final checkpoint before teardown
         serviceScope.launch(Dispatchers.IO) {
             runCatching { tickWriter.flushRemaining() }
@@ -855,6 +1291,7 @@ class ApexScannerService : Service() {
                 imageReader = null
                 mediaProjection?.stop()
                 mediaProjection = null
+                liveOverlayController.hideAll()
                 bubbleController.hide()
                 ScannerSessionHub.resetStopped()
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -919,6 +1356,7 @@ class ApexScannerService : Service() {
         filterAuditWriter.close()
         candleWriter.close()
         serviceScope.cancel()
+        liveOverlayController.hideAll()
         bubbleController.hide()
         virtualDisplay?.release()
         imageReader?.close()

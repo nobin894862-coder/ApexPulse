@@ -200,17 +200,27 @@ private fun ApexPulseApp(
     var pendingCsvContent by remember { mutableStateOf("") }
     var pendingBackupJson by remember { mutableStateOf("") }
 
-    // Re-check overlay & notification permissions whenever user returns from Settings
+    // Re-check overlay & notification permissions and hide floating bubble while ApexPulse is foregrounded
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                hasOverlayPermission = Settings.canDrawOverlays(context)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    hasNotificationPermission = ContextCompat.checkSelfPermission(
-                        context,
-                        Manifest.permission.POST_NOTIFICATIONS
-                    ) == PackageManager.PERMISSION_GRANTED
+            when (event) {
+                Lifecycle.Event.ON_START -> {
+                    ScannerSessionHub.setAppInForeground(true)
                 }
+                Lifecycle.Event.ON_STOP -> {
+                    ScannerSessionHub.setAppInForeground(false)
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    ScannerSessionHub.setAppInForeground(true)
+                    hasOverlayPermission = Settings.canDrawOverlays(context)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        hasNotificationPermission = ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.POST_NOTIFICATIONS
+                        ) == PackageManager.PERMISSION_GRANTED
+                    }
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -506,7 +516,10 @@ private fun ApexPulseApp(
                                         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
                                         backupExportLauncher.launch("apexpulse_backup_$stamp.json")
                                     }
-                                }
+                                },
+                                liveState = liveState,
+                                onToggleFaultTest = viewModel::toggleFaultTest,
+                                onResetAndResumeDiagnostics = viewModel::resetDiagnosticsAndResume
                             )
                         }
 
@@ -520,8 +533,20 @@ private fun ApexPulseApp(
                                 sampleError = sampleError,
                                 onPickSample = { isLandscape, uri -> viewModel.saveCalibrationSample(isLandscape, uri) },
                                 onClearSample = { isLandscape -> viewModel.clearCalibrationSample(isLandscape) },
-                                onRunTestOcr = { isLandscape, draft -> viewModel.runCalibrationOcrTest(isLandscape, draft) },
+                                onRunTestOcr = { isLandscape, draft, buyAnchor, sellAnchor, useCalibrated, useFallback ->
+                                    viewModel.runCalibrationOcrTest(
+                                        isLandscape = isLandscape,
+                                        draftCrops = draft,
+                                        draftBuyAnchor = buyAnchor,
+                                        draftSellAnchor = sellAnchor,
+                                        useCalibratedAnchors = useCalibrated,
+                                        useHighContrastFallback = useFallback
+                                    )
+                                },
                                 onClearOcrPreview = { viewModel.clearCalibrationOcrPreview() },
+                                onToggleHighContrastFallback = viewModel::updateUseHighContrastFallback,
+                                onToggleUseCalibratedAnchors = viewModel::updateUseCalibratedAnchors,
+                                onSaveAnchors = viewModel::saveAnchorRects,
                                 onSave = { isLandscape, crops -> viewModel.saveCrops(isLandscape, crops) },
                                 onReset = { isLandscape -> viewModel.resetCrops(isLandscape) },
                                 onBack = { navController.popBackStack() }

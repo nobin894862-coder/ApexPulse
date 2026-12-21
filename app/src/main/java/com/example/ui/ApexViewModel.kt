@@ -18,12 +18,16 @@ import com.example.domain.NormalizedRect
 import com.example.domain.ScannerSettings
 import com.example.domain.TradeMode
 import com.example.domain.WorkflowStage
+import com.example.engine.AnchorCheckResult
 import com.example.engine.CandleAnalyzer
 import com.example.engine.CandleMetrics
 import com.example.engine.MarketStats
 import com.example.engine.MlKitOcrEngine
+import com.example.engine.FaultTestInjector
+import com.example.engine.PriceMaskMode
 import com.example.engine.PriceParseResult
 import com.example.engine.PriceSanityParser
+import com.example.engine.QuotexAnchorDetector
 import com.example.engine.SplitComparison
 import com.example.alerts.ApexAlertDispatcher
 import com.example.engine.StatsCalculator
@@ -72,7 +76,10 @@ data class CalibrationOcrPreview(
     val priceRaw: String,
     val priceResult: PriceParseResult,
     val candle: CandleMetrics,
-    val latencyMs: Long
+    val latencyMs: Long,
+    val anchorResult: AnchorCheckResult = AnchorCheckResult(false, false, false, 0f, 0f, "NOT_ON_CHART"),
+    val maskMode: PriceMaskMode = PriceMaskMode.NONE,
+    val maskedPriceBitmap: Bitmap? = null
 )
 
 class ApexViewModel(application: Application) : AndroidViewModel(application) {
@@ -89,6 +96,8 @@ class ApexViewModel(application: Application) : AndroidViewModel(application) {
         backupManager = backupManager
     )
     private val executionGuard = ExecutionGuard()
+    private val faultTestInjector = FaultTestInjector(ScannerSessionHub.diagnosticsTracker)
+    private var faultTestJob: kotlinx.coroutines.Job? = null
 
     private val _recoverySnapshot = MutableStateFlow<RecoverySnapshot?>(null)
     val recoverySnapshot: StateFlow<RecoverySnapshot?> = _recoverySnapshot.asStateFlow()
@@ -288,7 +297,47 @@ class ApexViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateNewsBlackout(active: Boolean) {
-        viewModelScope.launch { prefsRepo.updateNewsBlackout(active) }
+        viewModelScope.launch {
+            prefsRepo.updateNewsBlackout(active)
+            ScannerSessionHub.update {
+                it.copy(newsBlackoutBypassedForOtc = active && it.isOtc)
+            }
+        }
+    }
+
+    /**
+     * Toggles isolated in-memory Fault Test mode (1 synthetic bad frame/sec).
+     * Never writes to Room trade_results or filter_audit_logs.
+     * Auto-stops isFaultTestActive = false when 10 consecutive drops trigger HALTED.
+     */
+    fun toggleFaultTest(enable: Boolean) {
+        faultTestJob?.cancel()
+        faultTestJob = null
+        ScannerSessionHub.diagnosticsTracker.setFaultTestActive(enable)
+        ScannerSessionHub.refreshHealth()
+        if (!enable) return
+
+        faultTestJob = viewModelScope.launch(Dispatchers.Default) {
+            while (true) {
+                val basePrice = ScannerSessionHub.state.value.lastValidPrice ?: 1.08425
+                val outcome = faultTestInjector.injectNextFault(basePrice = basePrice)
+                ScannerSessionHub.refreshHealth()
+                if (outcome.triggeredHalt) {
+                    // Edge case: diagnosticsTracker already flipped isFaultTestActive = false
+                    break
+                }
+                kotlinx.coroutines.delay(1_000L)
+            }
+        }
+    }
+
+    /**
+     * One-tap Reset & Resume clearing HALTED state, consecutive drops, and Fault Test flag.
+     */
+    fun resetDiagnosticsAndResume() {
+        faultTestJob?.cancel()
+        faultTestJob = null
+        ScannerSessionHub.resetDiagnosticsAndResume()
     }
 
     fun updateUtcSessionHours(startHour: Int, endHour: Int) {
@@ -556,11 +605,42 @@ class ApexViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun clearCalibrationOcrPreview() {
-        _calibrationOcrPreview.value = null
+    fun updateUseHighContrastFallback(enabled: Boolean) {
+        viewModelScope.launch { prefsRepo.updateUseHighContrastFallback(enabled) }
     }
 
-    fun runCalibrationOcrTest(isLandscape: Boolean, draftCrops: Map<CropZone, NormalizedRect>) {
+    fun updateUseCalibratedAnchors(enabled: Boolean) {
+        viewModelScope.launch { prefsRepo.updateUseCalibratedAnchors(enabled) }
+    }
+
+    fun saveAnchorRects(
+        isLandscape: Boolean,
+        buyAnchor: NormalizedRect,
+        sellAnchor: NormalizedRect
+    ) {
+        viewModelScope.launch { prefsRepo.saveAnchorRects(isLandscape, buyAnchor, sellAnchor) }
+    }
+
+    private fun replacePreview(next: CalibrationOcrPreview?) {
+        val oldBmp = _calibrationOcrPreview.value?.maskedPriceBitmap
+        _calibrationOcrPreview.value = next
+        if (oldBmp != null && oldBmp !== next?.maskedPriceBitmap && !oldBmp.isRecycled) {
+            oldBmp.recycle()
+        }
+    }
+
+    fun clearCalibrationOcrPreview() {
+        replacePreview(null)
+    }
+
+    fun runCalibrationOcrTest(
+        isLandscape: Boolean,
+        draftCrops: Map<CropZone, NormalizedRect>,
+        draftBuyAnchor: NormalizedRect? = null,
+        draftSellAnchor: NormalizedRect? = null,
+        useCalibratedAnchors: Boolean = settings.value.useCalibratedAnchors,
+        useHighContrastFallback: Boolean = settings.value.useHighContrastFallback
+    ) {
         val source = if (isLandscape) _landscapeSampleBitmap.value else _portraitSampleBitmap.value
         if (source == null || source.isRecycled) return
         if (_isCalibrationOcrRunning.value) return
@@ -569,16 +649,33 @@ class ApexViewModel(application: Application) : AndroidViewModel(application) {
             _isCalibrationOcrRunning.value = true
             val startMs = System.currentTimeMillis()
             try {
+                // Stage 4: Anchor check (single-frame diagnostic report in Calibration)
+                val anchorResult = QuotexAnchorDetector.detect(
+                    fullFrame = source,
+                    isLandscape = isLandscape,
+                    useCalibratedAnchors = useCalibratedAnchors,
+                    calibratedBuyRect = draftBuyAnchor ?: if (isLandscape) settings.value.landscapeBuyAnchor else settings.value.portraitBuyAnchor,
+                    calibratedSellRect = draftSellAnchor ?: if (isLandscape) settings.value.landscapeSellAnchor else settings.value.portraitSellAnchor
+                )
+
                 val pairCrop = draftCrops[CropZone.PAIR]?.let { calibrationOcrEngine.cropZone(source, it) }
                 val payoutCrop = draftCrops[CropZone.PAYOUT]?.let { calibrationOcrEngine.cropZone(source, it) }
                 val timerCrop = draftCrops[CropZone.TIMER]?.let { calibrationOcrEngine.cropZone(source, it) }
                 val priceCrop = draftCrops[CropZone.PRICE]?.let { calibrationOcrEngine.cropZone(source, it) }
                 val chartCrop = draftCrops[CropZone.CHART]?.let { calibrationOcrEngine.cropZone(source, it) }
 
-                val rawPair = pairCrop?.let { calibrationOcrEngine.recognizeText(it) } ?: ""
-                val rawPayout = payoutCrop?.let { calibrationOcrEngine.recognizeText(it) } ?: ""
-                val rawTimer = timerCrop?.let { calibrationOcrEngine.recognizeText(it) } ?: ""
-                val rawPrice = priceCrop?.let { calibrationOcrEngine.recognizeText(it) } ?: ""
+                // Stage 1: Single-frame mask + upscale + binary threshold (preview keeps masked bitmap)
+                val (rawPrice, maskResult) = priceCrop?.let {
+                    calibrationOcrEngine.recognizeMaskedPrice(
+                        rawPriceCrop = it,
+                        allowHighContrastFallback = useHighContrastFallback,
+                        keepPreviewBitmap = true
+                    )
+                } ?: ("" to com.example.engine.MaskedCropResult(null, PriceMaskMode.NONE, 0, 0, 0))
+
+                val rawPair = pairCrop?.let { calibrationOcrEngine.recognizePreprocessedText(it) } ?: ""
+                val rawPayout = payoutCrop?.let { calibrationOcrEngine.recognizePreprocessedText(it) } ?: ""
+                val rawTimer = timerCrop?.let { calibrationOcrEngine.recognizePreprocessedText(it) } ?: ""
                 val candleMetrics = chartCrop?.let { CandleAnalyzer.analyzeLatestCandle(it) }
                     ?: CandleAnalyzer.analyzeLatestCandle(source)
 
@@ -588,29 +685,39 @@ class ApexViewModel(application: Application) : AndroidViewModel(application) {
                 priceCrop?.recycle()
                 chartCrop?.recycle()
 
+                // Stage 2: Strict Regex & Grammar Locking (single-frame test — skips 3-frame voting)
                 val parsedPair = PriceSanityParser.parsePair(rawPair)
                 val parsedPayout = PriceSanityParser.parsePayoutPercent(rawPayout)
                 val parsedTimer = PriceSanityParser.parseTimerSeconds(rawTimer)
-                val priceResult = PriceSanityParser.parsePrice(
-                    rawText = rawPrice,
-                    previousValidPrice = null,
-                    lastKnownPayout = parsedPayout
-                )
+                val priceResult = if (maskResult.maskMode == PriceMaskMode.NONE) {
+                    PriceParseResult.Rejected("MASK_NO_PILL", rawPrice)
+                } else {
+                    PriceSanityParser.parsePrice(
+                        rawText = rawPrice,
+                        previousValidPrice = null,
+                        lastKnownPayout = parsedPayout
+                    )
+                }
 
                 val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
-                _calibrationOcrPreview.value = CalibrationOcrPreview(
-                    isLandscape = isLandscape,
-                    pairRaw = rawPair.replace("\n", " ").trim(),
-                    pairParsed = parsedPair?.first,
-                    isOtc = parsedPair?.second,
-                    payoutRaw = rawPayout.replace("\n", " ").trim(),
-                    payoutParsed = parsedPayout,
-                    timerRaw = rawTimer.replace("\n", " ").trim(),
-                    timerSeconds = parsedTimer,
-                    priceRaw = rawPrice.replace("\n", " ").trim(),
-                    priceResult = priceResult,
-                    candle = candleMetrics,
-                    latencyMs = elapsed
+                replacePreview(
+                    CalibrationOcrPreview(
+                        isLandscape = isLandscape,
+                        pairRaw = rawPair.replace("\n", " ").trim(),
+                        pairParsed = parsedPair?.first,
+                        isOtc = parsedPair?.second,
+                        payoutRaw = rawPayout.replace("\n", " ").trim(),
+                        payoutParsed = parsedPayout,
+                        timerRaw = rawTimer.replace("\n", " ").trim(),
+                        timerSeconds = parsedTimer,
+                        priceRaw = rawPrice.replace("\n", " ").trim(),
+                        priceResult = priceResult,
+                        candle = candleMetrics,
+                        latencyMs = elapsed,
+                        anchorResult = anchorResult,
+                        maskMode = maskResult.maskMode,
+                        maskedPriceBitmap = maskResult.bitmap
+                    )
                 )
             } finally {
                 _isCalibrationOcrRunning.value = false
@@ -619,6 +726,8 @@ class ApexViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        faultTestJob?.cancel()
+        _calibrationOcrPreview.value?.maskedPriceBitmap?.let { if (!it.isRecycled) it.recycle() }
         calibrationOcrEngine.close()
         super.onCleared()
     }

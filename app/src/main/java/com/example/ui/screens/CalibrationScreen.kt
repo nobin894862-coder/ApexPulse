@@ -74,8 +74,10 @@ import com.example.domain.CropZone
 import com.example.domain.DefaultCropPresets
 import com.example.domain.NormalizedRect
 import com.example.domain.ScannerSettings
+import com.example.engine.PriceMaskMode
 import com.example.engine.PriceParseResult
 import com.example.engine.PriceSanityParser
+import com.example.engine.QuotexAnchorDetector
 import com.example.ui.CalibrationOcrPreview
 import com.example.ui.components.ObsidianCard
 import com.example.ui.theme.AmberWarn
@@ -112,8 +114,18 @@ fun CalibrationScreen(
     sampleError: String?,
     onPickSample: (isLandscape: Boolean, Uri) -> Unit,
     onClearSample: (isLandscape: Boolean) -> Unit,
-    onRunTestOcr: (isLandscape: Boolean, Map<CropZone, NormalizedRect>) -> Unit,
+    onRunTestOcr: (
+        isLandscape: Boolean,
+        Map<CropZone, NormalizedRect>,
+        buyAnchor: NormalizedRect,
+        sellAnchor: NormalizedRect,
+        useCalibratedAnchors: Boolean,
+        useHighContrastFallback: Boolean
+    ) -> Unit,
     onClearOcrPreview: () -> Unit,
+    onToggleHighContrastFallback: (Boolean) -> Unit,
+    onToggleUseCalibratedAnchors: (Boolean) -> Unit,
+    onSaveAnchors: (isLandscape: Boolean, buyAnchor: NormalizedRect, sellAnchor: NormalizedRect) -> Unit,
     onSave: (isLandscape: Boolean, Map<CropZone, NormalizedRect>) -> Unit,
     onReset: (isLandscape: Boolean) -> Unit,
     onBack: () -> Unit
@@ -122,6 +134,12 @@ fun CalibrationScreen(
 
     var editingLandscape by remember { mutableStateOf(false) }
     var draftCrops by remember { mutableStateOf(settings.portraitCrops) }
+    var draftBuyAnchor by remember {
+        mutableStateOf(settings.portraitBuyAnchor ?: QuotexAnchorDetector.defaultBuyRegion(false))
+    }
+    var draftSellAnchor by remember {
+        mutableStateOf(settings.portraitSellAnchor ?: QuotexAnchorDetector.defaultSellRegion(false))
+    }
     var savedToast by remember { mutableStateOf(false) }
 
     val activeSample = if (editingLandscape) landscapeSample else portraitSample
@@ -157,8 +175,26 @@ fun CalibrationScreen(
         )
     }
 
-    LaunchedEffect(editingLandscape, settings.portraitCrops, settings.landscapeCrops) {
+    LaunchedEffect(
+        editingLandscape,
+        settings.portraitCrops,
+        settings.landscapeCrops,
+        settings.portraitBuyAnchor,
+        settings.portraitSellAnchor,
+        settings.landscapeBuyAnchor,
+        settings.landscapeSellAnchor
+    ) {
         draftCrops = if (editingLandscape) settings.landscapeCrops else settings.portraitCrops
+        draftBuyAnchor = if (editingLandscape) {
+            settings.landscapeBuyAnchor ?: QuotexAnchorDetector.defaultBuyRegion(true)
+        } else {
+            settings.portraitBuyAnchor ?: QuotexAnchorDetector.defaultBuyRegion(false)
+        }
+        draftSellAnchor = if (editingLandscape) {
+            settings.landscapeSellAnchor ?: QuotexAnchorDetector.defaultSellRegion(true)
+        } else {
+            settings.portraitSellAnchor ?: QuotexAnchorDetector.defaultSellRegion(false)
+        }
     }
 
     Box(
@@ -203,6 +239,28 @@ fun CalibrationScreen(
                     style = MonoTextStyles.microMetric,
                     color = CyanPulse
                 )
+            }
+
+            // Tip Banner: Live Overlay Calibration vs Static Photo-Picker Fallback
+            ObsidianCard(
+                modifier = Modifier.fillMaxWidth(),
+                borderColor = CyanPulse.copy(alpha = 0.4f)
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = "লাইভ বক্স এডিট (প্রস্তাবিত) • বাবল মেনু থেকে",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = CyanPulse
+                    )
+                    Text(
+                        text = "Quotex চালু করে ফ্লোটিং বাবল মেনু থেকে \"লাইভ বক্স এডিট\" ও \"বক্স দেখান (৩ সে.)\" ব্যবহার করুন। এই স্ক্রিনটি অফলাইন স্ক্রিনশট ফলব্যাক হিসেবেও কাজ করবে।",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = InkSecondary
+                    )
+                }
             }
 
             // Orientation Selector (separate crops + separate screenshot per orientation)
@@ -254,6 +312,53 @@ fun CalibrationScreen(
                 )
             }
 
+            // OCR Hardening toggles: Auto vs Calibrated Buy/Sell anchors + High-Contrast Pill Fallback
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = settings.useCalibratedAnchors,
+                    onClick = { onToggleUseCalibratedAnchors(!settings.useCalibratedAnchors) },
+                    label = {
+                        Text(
+                            if (settings.useCalibratedAnchors) "ক্যালিব্রেটেড অ্যানকর" else "অটো অ্যানকর",
+                            maxLines = 1
+                        )
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("toggle_calibrated_anchors_chip"),
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = EmeraldBullDim,
+                        selectedLabelColor = EmeraldBull,
+                        containerColor = ObsidianSurface,
+                        labelColor = InkSecondary
+                    )
+                )
+                FilterChip(
+                    selected = settings.useHighContrastFallback,
+                    onClick = { onToggleHighContrastFallback(!settings.useHighContrastFallback) },
+                    label = {
+                        Text(
+                            if (settings.useHighContrastFallback) "ফলব্যাক মাস্ক: ON" else "শুধু ব্লু পিল",
+                            maxLines = 1
+                        )
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("toggle_fallback_mask_chip"),
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = CyanPulseDim,
+                        selectedLabelColor = CyanPulse,
+                        containerColor = ObsidianSurface,
+                        labelColor = InkSecondary
+                    )
+                )
+            }
+
             // Gallery Screenshot Picker & Live OCR Test Action Row
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -290,7 +395,16 @@ fun CalibrationScreen(
                 }
 
                 Button(
-                    onClick = { onRunTestOcr(editingLandscape, draftCrops) },
+                    onClick = {
+                        onRunTestOcr(
+                            editingLandscape,
+                            draftCrops,
+                            draftBuyAnchor,
+                            draftSellAnchor,
+                            settings.useCalibratedAnchors,
+                            settings.useHighContrastFallback
+                        )
+                    },
                     enabled = activeImageBitmap != null && !isOcrRunning,
                     modifier = Modifier
                         .weight(1f)
@@ -504,6 +618,32 @@ fun CalibrationScreen(
                                 )
                             }
                         }
+
+                        // Optional draggable Buy/Sell Anchor boxes when Calibrated Anchor mode is ON
+                        if (settings.useCalibratedAnchors) {
+                            DraggableAnchorBox(
+                                label = "BUY ANCHOR",
+                                rect = draftBuyAnchor,
+                                color = EmeraldBull,
+                                containerW = containerW,
+                                containerH = containerH,
+                                onUpdate = {
+                                    draftBuyAnchor = it
+                                    savedToast = false
+                                }
+                            )
+                            DraggableAnchorBox(
+                                label = "SELL ANCHOR",
+                                rect = draftSellAnchor,
+                                color = CrimsonBear,
+                                containerW = containerW,
+                                containerH = containerH,
+                                onUpdate = {
+                                    draftSellAnchor = it
+                                    savedToast = false
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -516,7 +656,10 @@ fun CalibrationScreen(
                 OutlinedButton(
                     onClick = {
                         draftCrops = if (editingLandscape) DefaultCropPresets.landscape() else DefaultCropPresets.portrait()
+                        draftBuyAnchor = QuotexAnchorDetector.defaultBuyRegion(editingLandscape)
+                        draftSellAnchor = QuotexAnchorDetector.defaultSellRegion(editingLandscape)
                         onReset(editingLandscape)
+                        onSaveAnchors(editingLandscape, draftBuyAnchor, draftSellAnchor)
                         savedToast = false
                     },
                     modifier = Modifier
@@ -533,6 +676,7 @@ fun CalibrationScreen(
                 Button(
                     onClick = {
                         onSave(editingLandscape, draftCrops)
+                        onSaveAnchors(editingLandscape, draftBuyAnchor, draftSellAnchor)
                         savedToast = true
                     },
                     modifier = Modifier
@@ -596,6 +740,14 @@ fun CalibrationScreen(
                             color = InkMuted
                         )
                     } else {
+                        val anchor = activePreview.anchorResult
+                        OcrPreviewRow(
+                            zone = "Quotex Anchors",
+                            accent = if (anchor.isOnChart) EmeraldBull else AmberWarn,
+                            raw = "Buy ${(anchor.buyCoverage * 100).toInt()}% • Sell ${(anchor.sellCoverage * 100).toInt()}%",
+                            parsed = anchor.statusCode,
+                            isOk = anchor.isOnChart
+                        )
                         OcrPreviewRow(
                             zone = "Pair Name",
                             accent = zoneColor(CropZone.PAIR),
@@ -621,16 +773,40 @@ fun CalibrationScreen(
                         )
                         val priceOk = activePreview.priceResult is PriceParseResult.Valid
                         val priceParsedText = when (val pr = activePreview.priceResult) {
-                            is PriceParseResult.Valid -> "ACCEPTED: ${pr.price}"
+                            is PriceParseResult.Valid -> "ACCEPTED: ${pr.rawFormatted} (${pr.decimalCount}dp)"
                             is PriceParseResult.Rejected -> "REJECTED [${pr.reason}]"
                         }
                         OcrPreviewRow(
-                            zone = "Price Axis",
+                            zone = "Price Pill • ${activePreview.maskMode.shortLabel}",
                             accent = zoneColor(CropZone.PRICE),
                             raw = activePreview.priceRaw,
                             parsed = priceParsedText,
                             isOk = priceOk
                         )
+                        val maskedBmp = activePreview.maskedPriceBitmap
+                        val maskedImageBitmap = remember(maskedBmp) {
+                            maskedBmp?.takeIf { !it.isRecycled }?.asImageBitmap()
+                        }
+                        if (maskedImageBitmap != null) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = Color.White,
+                                border = BorderStroke(1.dp, CyanPulse.copy(alpha = 0.55f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(52.dp)
+                                    .testTag("masked_price_pill_preview")
+                            ) {
+                                Image(
+                                    bitmap = maskedImageBitmap,
+                                    contentDescription = "Binary masked live price pill preview",
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(6.dp)
+                                )
+                            }
+                        }
                         val candle = activePreview.candle
                         OcrPreviewRow(
                             zone = "Candle Area",
@@ -740,6 +916,61 @@ private fun OcrPreviewRow(
                 style = MonoTextStyles.microMetric,
                 color = InkMuted,
                 maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun DraggableAnchorBox(
+    label: String,
+    rect: NormalizedRect,
+    color: Color,
+    containerW: Float,
+    containerH: Float,
+    onUpdate: (NormalizedRect) -> Unit
+) {
+    val density = LocalDensity.current
+    val boxX = (rect.left * containerW).roundToInt()
+    val boxY = (rect.top * containerH).roundToInt()
+    val boxW = with(density) { (rect.width * containerW).toDp() }
+    val boxH = with(density) { (rect.height * containerH).toDp() }
+
+    Box(
+        modifier = Modifier
+            .offset { IntOffset(boxX, boxY) }
+            .size(boxW, boxH)
+            .background(color.copy(alpha = 0.16f), RoundedCornerShape(6.dp))
+            .border(1.75.dp, color, RoundedCornerShape(6.dp))
+            .pointerInput(label, containerW, containerH) {
+                detectDragGestures { change, dragAmount ->
+                    change.consume()
+                    val dx = dragAmount.x / containerW
+                    val dy = dragAmount.y / containerH
+                    val newLeft = (rect.left + dx).coerceIn(0f, 1f - rect.width)
+                    val newTop = (rect.top + dy).coerceIn(0f, 1f - rect.height)
+                    onUpdate(
+                        NormalizedRect(
+                            newLeft,
+                            newTop,
+                            newLeft + rect.width,
+                            newTop + rect.height
+                        ).clamped()
+                    )
+                }
+            }
+    ) {
+        Surface(
+            shape = RoundedCornerShape(bottomEnd = 6.dp),
+            color = Color(0xCC060A0F),
+            modifier = Modifier.align(Alignment.TopStart)
+        ) {
+            Text(
+                text = label,
+                style = MonoTextStyles.microMetric.copy(fontWeight = FontWeight.Bold),
+                color = color,
+                maxLines = 1,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
             )
         }
     }

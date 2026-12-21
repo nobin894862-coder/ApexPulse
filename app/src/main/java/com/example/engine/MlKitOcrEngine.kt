@@ -22,6 +22,43 @@ class MlKitOcrEngine {
             }
     }
 
+    /**
+     * Mandatory Stage 1 hardened path for Price Axis:
+     * HSV blue pill mask (+ optional high-contrast fallback) -> bbox crop -> upscale -> binary threshold -> ML Kit.
+     * Caller owns [keepPreviewBitmap]: when true, returned [MaskedCropResult.bitmap] is NOT recycled here.
+     */
+    suspend fun recognizeMaskedPrice(
+        rawPriceCrop: Bitmap,
+        allowHighContrastFallback: Boolean = true,
+        keepPreviewBitmap: Boolean = false
+    ): Pair<String, MaskedCropResult> {
+        val masked = OcrFramePreprocessor.preprocessPriceCrop(
+            source = rawPriceCrop,
+            allowHighContrastFallback = allowHighContrastFallback
+        )
+        val processed = masked.bitmap ?: return "" to masked
+        val text = try {
+            recognizeText(processed)
+        } finally {
+            if (!keepPreviewBitmap) {
+                processed.recycle()
+            }
+        }
+        return text to masked
+    }
+
+    /**
+     * Upscaled binary-threshold OCR for isolated Payout, Timer, and Pair zones.
+     */
+    suspend fun recognizePreprocessedText(rawCrop: Bitmap): String {
+        val processed = OcrFramePreprocessor.preprocessTextCrop(rawCrop) ?: return ""
+        return try {
+            recognizeText(processed)
+        } finally {
+            processed.recycle()
+        }
+    }
+
     fun cropZone(source: Bitmap, rect: NormalizedRect): Bitmap? {
         val clamped = rect.clamped()
         val x = (clamped.left * source.width).toInt().coerceIn(0, source.width - 1)
