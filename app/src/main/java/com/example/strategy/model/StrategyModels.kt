@@ -3,12 +3,23 @@ package com.example.strategy.model
 import java.math.BigDecimal
 import java.math.RoundingMode
 
-enum class Timeframe(val durationMs: Long, val signalTtlMs: Long, val label: String) {
-    M1(60_000L, 5_000L, "M1"),
-    M5(300_000L, 5_000L, "M5"),
-    M15(900_000L, 15_000L, "M15"),
-    H1(3_600_000L, 15_000L, "H1"),
-    H4(14_400_000L, 15_000L, "H4")
+enum class Timeframe(
+    val durationMs: Long,
+    val signalTtlMs: Long,
+    val label: String,
+    val displayLabel: String
+) {
+    M1(60_000L, 5_000L, "M1", "1m"),
+    M2(120_000L, 8_000L, "M2", "2m"),
+    M3(180_000L, 8_000L, "M3", "3m"),
+    M5(300_000L, 5_000L, "M5", "5m"),
+    M15(900_000L, 15_000L, "M15", "15m"),
+    H1(3_600_000L, 15_000L, "H1", "1h"),
+    H4(14_400_000L, 15_000L, "H4", "4h");
+
+    companion object {
+        val analysisOptions: List<Timeframe> = listOf(M1, M2, M3, M5)
+    }
 }
 
 enum class MarketRegime {

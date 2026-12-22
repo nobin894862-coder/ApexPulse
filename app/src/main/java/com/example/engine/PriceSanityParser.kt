@@ -30,6 +30,7 @@ object PriceSanityParser {
 
     val STRICT_PRICE_REGEX = Regex("""^\d{1,6}\.\d{2,5}$""")
     val STRICT_PAYOUT_REGEX = Regex("""^([5-9]\d|100)%$""")
+    private val FLEXIBLE_PAYOUT_REGEX = Regex("""(100|[1-9]?\d)\s*%""")
     val STRICT_TIMER_REGEX = Regex("""^[0-5]?\d:[0-5]\d$""")
     private val PAIR_REGEX = Regex("""^[A-Z]{3}\s*/\s*[A-Z]{3}(?:\s*\(?OTC\)?)?$""")
 
@@ -105,6 +106,24 @@ object PriceSanityParser {
         if (trimmed.isEmpty() || trimmed.contains('\n') || trimmed.contains('\r')) return null
         val match = STRICT_PAYOUT_REGEX.matchEntire(trimmed) ?: return null
         return match.groupValues[1].toIntOrNull()?.takeIf { it in 50..100 }
+    }
+
+    /**
+     * Flexible payout parser for live Quotex OCR crops (1..100%, tolerates spaces like "92 %" or labels).
+     */
+    fun parsePayoutFlexible(rawText: String): Int? {
+        val strict = parsePayoutPercent(rawText)
+        if (strict != null) return strict
+        val normalized = rawText.replace('\n', ' ').replace('\r', ' ').trim()
+        if (normalized.isEmpty()) return null
+        val matches = FLEXIBLE_PAYOUT_REGEX.findAll(normalized).toList()
+        for (match in matches.asReversed()) {
+            val value = match.groupValues[1].toIntOrNull()
+            if (value != null && value in 1..100) {
+                return value
+            }
+        }
+        return null
     }
 
     /**

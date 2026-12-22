@@ -144,7 +144,8 @@ class Module2StrategyUnitTest {
             maxAtrRatio = 0.05,
             allowedUtcStartHour = 0,
             allowedUtcEndHour = 23,
-            enableEmaRsiFilter = false
+            enableEmaRsiFilter = false,
+            enableRsiExhaustionFilter = false
         )
 
         val staleCandle = listOf(

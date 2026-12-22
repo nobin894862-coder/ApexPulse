@@ -30,6 +30,7 @@ object ScannerSessionHub {
     var onStartLiveCalibrationRequested: (() -> Unit)? = null
     var onQuickPeekRequested: (() -> Unit)? = null
     var onMarketModeChanged: ((MarketMode) -> Unit)? = null
+    var onAnalysisTimeframeChanged: ((com.example.strategy.model.Timeframe) -> Unit)? = null
 
     fun update(transform: (LiveScannerState) -> LiveScannerState) {
         _state.update(transform)

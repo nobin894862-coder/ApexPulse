@@ -29,9 +29,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Analytics
 import androidx.compose.material.icons.outlined.Radar
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.rounded.Analytics
 import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -73,6 +75,7 @@ import com.example.ui.ApexViewModel
 import com.example.ui.i18n.LocalAppLanguage
 import com.example.ui.i18n.tr
 import com.example.ui.screens.CalibrationScreen
+import com.example.ui.screens.ControlCenterScreen
 import com.example.ui.screens.GuardsScreen
 import com.example.ui.screens.ResultsScreen
 import com.example.ui.screens.ScannerScreen
@@ -91,6 +94,7 @@ class MainActivity : ComponentActivity() {
     companion object {
         const val EXTRA_OPEN_TAB = "extra_open_tab"
         const val ROUTE_SCANNER = "scanner"
+        const val ROUTE_CONTROLS = "controls"
         const val ROUTE_RESULTS = "results"
         const val ROUTE_GUARDS = "guards"
         const val ROUTE_CALIBRATION = "calibration"
@@ -139,6 +143,13 @@ private val TopLevelDestinations = listOf(
         selectedIcon = Icons.Rounded.Radar,
         unselectedIcon = Icons.Outlined.Radar,
         testTag = "nav_scanner_tab"
+    ),
+    NavDestination(
+        route = MainActivity.ROUTE_CONTROLS,
+        labelRes = R.string.nav_controls,
+        selectedIcon = Icons.Rounded.Tune,
+        unselectedIcon = Icons.Outlined.Tune,
+        testTag = "nav_controls_tab"
     ),
     NavDestination(
         route = MainActivity.ROUTE_RESULTS,
@@ -342,6 +353,7 @@ private fun ApexPulseApp(
                                 val selected = currentRoute == dest.route
                                 val tabLabel = when (dest.route) {
                                     MainActivity.ROUTE_SCANNER -> tr("স্ক্যানার", "Scanner")
+                                    MainActivity.ROUTE_CONTROLS -> tr("কন্ট্রোল", "Controls")
                                     MainActivity.ROUTE_RESULTS -> tr("ফলাফল", "Results")
                                     else -> tr("গার্ড", "Guards")
                                 }
@@ -389,6 +401,7 @@ private fun ApexPulseApp(
                             val selected = currentRoute == dest.route
                             val tabLabel = when (dest.route) {
                                 MainActivity.ROUTE_SCANNER -> tr("স্ক্যানার", "Scanner")
+                                MainActivity.ROUTE_CONTROLS -> tr("কন্ট্রোল", "Controls")
                                 MainActivity.ROUTE_RESULTS -> tr("ফলাফল", "Results")
                                 else -> tr("গার্ড", "Guards")
                             }
@@ -466,6 +479,17 @@ private fun ApexPulseApp(
                                 onToggleTickRecorder = { viewModel.updateTickRecorder(it) },
                                 onSelectMarketMode = { viewModel.updateMarketMode(it) },
                                 onSelectLanguage = { viewModel.updateAppLanguage(it) }
+                            )
+                        }
+
+                        composable(MainActivity.ROUTE_CONTROLS) {
+                            ControlCenterScreen(
+                                settings = settings,
+                                liveState = liveState,
+                                onSelectAnalysisTimeframe = { viewModel.updateAnalysisTimeframe(it) },
+                                onToggleObs120s = { viewModel.updateObs120sEnabled(it) },
+                                onToggleRule = { rule, enabled -> viewModel.updateControlRule(rule, enabled) },
+                                onApplyPreset = { viewModel.applyControlPreset(it) }
                             )
                         }
 

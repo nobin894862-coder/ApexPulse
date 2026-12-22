@@ -4,6 +4,7 @@
 
     <!-- Navigation -->
     <string name="nav_scanner">স্ক্যানার</string>
+    <string name="nav_controls">কন্ট্রোল</string>
     <string name="nav_results">ফলাফল</string>
     <string name="nav_guards">গার্ড</string>
 

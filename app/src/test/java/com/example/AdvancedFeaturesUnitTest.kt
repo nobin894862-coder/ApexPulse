@@ -206,4 +206,100 @@ class AdvancedFeaturesUnitTest {
         assertTrue(mc.p95MaxDrawdownPct in 0.0..100.0)
         assertTrue(mc.profitProbabilityPct > 50.0)
     }
+
+    @Test
+    fun payoutParserAndNoBlockRuleAllowAllPayoutsFrom10To100() {
+        assertEquals(100, com.example.engine.PriceSanityParser.parsePayoutPercent("100%"))
+        assertEquals(100, com.example.engine.PriceSanityParser.parsePayoutFlexible("100%"))
+        assertEquals(92, com.example.engine.PriceSanityParser.parsePayoutFlexible("92 %"))
+        assertEquals(77, com.example.engine.PriceSanityParser.parsePayoutFlexible("Payout: 77%"))
+        assertEquals(100, com.example.engine.PriceSanityParser.parsePayoutFlexible("Profit 100%"))
+
+        val signalEngine = com.example.engine.SignalEngine()
+        signalEngine.resetForPair("CAD/JPY")
+        listOf(1.0800, 1.0810, 1.0820, 1.0815, 1.0805, 1.0801).forEach { signalEngine.pushPrice(it) }
+        val bullCandle = com.example.engine.CandleMetrics(
+            color = com.example.domain.CandleColor.BULL,
+            bodyRatio = 0.55f,
+            upperWickRatio = 0.05f,
+            lowerWickRatio = 0.40f,
+            bullPixelCount = 120,
+            bearPixelCount = 10
+        )
+
+        val unblockedSettings = ScannerSettings(
+            minPayoutPercent = 85,
+            enablePayoutBlock = false,
+            activeWorkflowStage = com.example.domain.WorkflowStage.M1
+        )
+        listOf(10, 77, 85, 92, 100).forEach { payout ->
+            val eval = signalEngine.evaluate(
+                pair = "CAD/JPY",
+                latestPrice = 1.0801,
+                payoutPercent = payout,
+                candle = bullCandle,
+                latencyMs = 250L,
+                consecutiveLosses = 0,
+                settings = unblockedSettings,
+                htfBias = SignalType.UP,
+                m5Bias = SignalType.UP,
+                isMaskedOrPaused = false
+            )
+            assertEquals(com.example.domain.RiskStatus.OK, eval.riskStatus)
+            assertTrue("Expected UP signal at $payout% payout when PayoutBlock is OFF", eval.signal == SignalType.UP)
+            assertTrue("Expected entry allowed at $payout% payout", eval.hasEntryCall)
+        }
+    }
+
+    @Test
+    fun modularRuleTogglesSkipDisabledFiltersAndSupport2m3mTimeframes() {
+        val evaluator = com.example.strategy.engine.CompositeStrategyEvaluator()
+        val now = 1_766_230_200_000L // clean UTC timestamp
+
+        // With warmup, ATR, UTC, spread, EMA, RSI disabled -> passes cleanly with just 1 closed candle on 2m/3m
+        val relaxedSettings = ScannerSettings(
+            analysisTimeframe = com.example.strategy.model.Timeframe.M2,
+            enableWarmupGuard = false,
+            enableAtrFilter = false,
+            enableUtcSessionGuard = false,
+            enableSpreadGuard = false,
+            enableEmaRsiFilter = false,
+            enableRsiExhaustionFilter = false,
+            allowedUtcStartHour = 2,
+            allowedUtcEndHour = 3,
+            optionalSpreadBps = 80.0
+        )
+        val oneM2Candle = listOf(
+            ClosedCandle(
+                openTimeMs = now - 125_000L,
+                closeTimeMs = now - 5_000L,
+                open = 1.0800,
+                high = 1.0820,
+                low = 1.0795,
+                close = 1.0815,
+                isClosed = true
+            )
+        )
+        val outM2 = evaluator.evaluate(
+            symbol = "EUR/USD",
+            timeframe = com.example.strategy.model.Timeframe.M2,
+            latestPrice = 1.0815,
+            primarySrSignal = SignalType.UP,
+            closedCandles = oneM2Candle,
+            nowWallMs = now,
+            settings = relaxedSettings
+        )
+        assertTrue(outM2.filterDecision is com.example.strategy.model.FilterDecision.Passed)
+        assertNotNull(outM2.strategySignal)
+        assertEquals(now + com.example.strategy.model.Timeframe.M2.signalTtlMs, outM2.strategySignal!!.expiresAtWallMs)
+
+        // Verify M3 (180s) aggregation closes properly
+        val agg = com.example.strategy.engine.ClosedCandleAggregator()
+        agg.pushTick("CAD/JPY", 113.400, 180_000L)
+        agg.pushTick("CAD/JPY", 113.450, 300_000L)
+        assertEquals(0, agg.getClosedCount(com.example.strategy.model.Timeframe.M3))
+        agg.pushTick("CAD/JPY", 113.520, 360_000L)
+        assertEquals(1, agg.getClosedCount(com.example.strategy.model.Timeframe.M3))
+        assertEquals(180_000L, com.example.strategy.model.Timeframe.M3.durationMs)
+    }
 }

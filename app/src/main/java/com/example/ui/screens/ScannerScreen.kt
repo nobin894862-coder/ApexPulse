@@ -123,9 +123,10 @@ fun ScannerScreen(
     )
 
     val signalVisual = signalVisualFor(liveState.signal)
-    val riskBlocked = liveState.riskStatus == RiskStatus.BLOCK_LOW_PAYOUT ||
-        liveState.riskStatus == RiskStatus.BLOCK_LOSS_LIMIT ||
-        consecutiveLosses >= settings.maxConsecutiveLosses
+    val riskBlocked = (settings.enablePayoutBlock && liveState.riskStatus == RiskStatus.BLOCK_LOW_PAYOUT) ||
+        (settings.enableLossLimitGuard &&
+            (liveState.riskStatus == RiskStatus.BLOCK_LOSS_LIMIT ||
+                consecutiveLosses >= settings.maxConsecutiveLosses))
 
     Box(
         modifier = Modifier
@@ -372,14 +373,18 @@ fun ScannerScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 MetricTile(
-                                    label = "পেআউট",
+                                    label = tr("পেআউট", "Payout"),
                                     value = liveState.payoutPercent?.let { "$it%" } ?: "--%",
                                     valueColor = when {
                                         liveState.payoutPercent == null -> InkSecondary
-                                        liveState.payoutPercent < settings.minPayoutPercent -> CrimsonBear
+                                        settings.enablePayoutBlock && liveState.payoutPercent < settings.minPayoutPercent -> CrimsonBear
                                         else -> EmeraldBull
                                     },
-                                    subLabel = "Min ${settings.minPayoutPercent}%",
+                                    subLabel = if (settings.enablePayoutBlock) {
+                                        "Min ${settings.minPayoutPercent}%"
+                                    } else {
+                                        tr("নো ব্লক • সচল", "No Block • Active")
+                                    },
                                     modifier = Modifier.weight(1f)
                                 )
                                 MetricTile(
@@ -430,7 +435,7 @@ fun ScannerScreen(
                                             color = if (filterPassed) EmeraldBull else AmberWarn
                                         )
                                         Text(
-                                            text = liveState.marketRegime,
+                                            text = "${settings.analysisTimeframe.displayLabel} • ${liveState.marketRegime}",
                                             style = MonoTextStyles.microMetric.copy(fontWeight = FontWeight.Bold),
                                             color = CyanPulse
                                         )
@@ -491,6 +496,78 @@ fun ScannerScreen(
                                             style = MonoTextStyles.microMetric,
                                             color = if (liveState.isBudgetExceeded) AmberWarn else InkMuted
                                         )
+                                    }
+                                }
+                            }
+
+                            if (settings.obs120sEnabled) {
+                                val obsPhaseColor = when (liveState.obsPhase) {
+                                    "OBSERVING" -> CyanPulse
+                                    "DECISION" -> EmeraldBull
+                                    "COOLDOWN" -> AmberWarn
+                                    else -> InkSecondary
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = ObsidianSurfaceHigh,
+                                    border = BorderStroke(1.dp, obsPhaseColor.copy(alpha = 0.55f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("obs_120s_status_strip")
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "OBS_120S: ${liveState.obsPhase}",
+                                                style = MonoTextStyles.microMetric.copy(fontWeight = FontWeight.Bold),
+                                                color = obsPhaseColor
+                                            )
+                                            Text(
+                                                text = if (liveState.obsRemainingSeconds > 0) "${liveState.obsRemainingSeconds}s" else "--",
+                                                style = MonoTextStyles.compactMetric.copy(fontWeight = FontWeight.Bold),
+                                                color = obsPhaseColor
+                                            )
+                                            Text(
+                                                text = "CHOP ${liveState.obsChopCount}/3",
+                                                style = MonoTextStyles.microMetric.copy(fontWeight = FontWeight.Bold),
+                                                color = if (liveState.obsChopCount >= 3) CrimsonBear else InkSecondary
+                                            )
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                text = "P0:${formatPrice(liveState.obsP0)}",
+                                                style = MonoTextStyles.microMetric,
+                                                color = InkSecondary
+                                            )
+                                            Text(
+                                                text = "P60:${formatPrice(liveState.obsP60)}",
+                                                style = MonoTextStyles.microMetric,
+                                                color = InkSecondary
+                                            )
+                                            Text(
+                                                text = "P120:${formatPrice(liveState.obsP120)}",
+                                                style = MonoTextStyles.microMetric,
+                                                color = InkSecondary
+                                            )
+                                        }
+                                        if (liveState.obsFailureReason.isNotBlank()) {
+                                            Text(
+                                                text = "REASON: ${liveState.obsFailureReason}",
+                                                style = MonoTextStyles.microMetric,
+                                                color = AmberWarn,
+                                                maxLines = 2
+                                            )
+                                        }
                                     }
                                 }
                             }

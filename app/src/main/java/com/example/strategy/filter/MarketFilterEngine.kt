@@ -13,7 +13,11 @@ data class MarketFilterConfig(
     val maxAtrRatio: Double = 0.03,
     val allowedUtcStartHour: Int = 0,
     val allowedUtcEndHour: Int = 23,
-    val isNewsBlackoutActive: Boolean = false
+    val isNewsBlackoutActive: Boolean = false,
+    val enableWarmupGuard: Boolean = true,
+    val enableUtcSessionGuard: Boolean = true,
+    val enableSpreadGuard: Boolean = true,
+    val enableAtrGuard: Boolean = true
 )
 
 /**
@@ -73,12 +77,14 @@ class MarketFilterEngine(
             )
         }
 
-        val utcHour = utcHourOf(nowWallMs)
-        if (!isHourAllowed(utcHour, config.allowedUtcStartHour, config.allowedUtcEndHour)) {
-            return FilterDecision.Rejected(
-                code = "OUTSIDE_SESSION",
-                reason = "UTC hour $utcHour outside allowed [${config.allowedUtcStartHour}..${config.allowedUtcEndHour}] UTC."
-            )
+        if (config.enableUtcSessionGuard) {
+            val utcHour = utcHourOf(nowWallMs)
+            if (!isHourAllowed(utcHour, config.allowedUtcStartHour, config.allowedUtcEndHour)) {
+                return FilterDecision.Rejected(
+                    code = "OUTSIDE_SESSION",
+                    reason = "UTC hour $utcHour outside allowed [${config.allowedUtcStartHour}..${config.allowedUtcEndHour}] UTC."
+                )
+            }
         }
 
         if (!midPrice.isFinite() || midPrice <= 0.0) {
@@ -88,8 +94,8 @@ class MarketFilterEngine(
             )
         }
 
-        // Bypass manual spread guard on synthetic OTC markets; enforce strictly on REAL markets
-        if (!bypassSpread && optionalSpreadBps != null && optionalSpreadBps.isFinite() && optionalSpreadBps > 0.0) {
+        // Bypass manual spread guard on synthetic OTC markets; enforce strictly on REAL markets when enabled
+        if (config.enableSpreadGuard && !bypassSpread && optionalSpreadBps != null && optionalSpreadBps.isFinite() && optionalSpreadBps > 0.0) {
             if (optionalSpreadBps > config.maxSpreadBps) {
                 return FilterDecision.Rejected(
                     code = "SPREAD_TOO_WIDE",
@@ -98,16 +104,16 @@ class MarketFilterEngine(
             }
         }
 
-        // Warm-up guard: avoid fake ATR_OUT_OF_RANGE: 0.00000 when < 15 closed candles exist
-        if (closedCandleCount < MIN_CLOSED_CANDLES_FOR_ATR) {
+        // Warm-up guard: avoid fake ATR_OUT_OF_RANGE when < 15 closed candles exist (only when enabled)
+        if (config.enableWarmupGuard && closedCandleCount < MIN_CLOSED_CANDLES_FOR_ATR) {
             return FilterDecision.Rejected(
                 code = "WARMING_UP",
                 reason = "WARMING_UP ($closedCandleCount/$MIN_CLOSED_CANDLES_FOR_ATR candles)"
             )
         }
 
-        // ATR volatility band check (only when closed-candle ATR snapshot is warmed up)
-        if (indicators != null) {
+        // ATR volatility band check (only when ATR guard enabled and closed candles warmed up)
+        if (config.enableAtrGuard && indicators != null && closedCandleCount >= MIN_CLOSED_CANDLES_FOR_ATR) {
             val atrRatio = indicators.atr14 / midPrice
             if (!atrRatio.isFinite() || atrRatio < config.minAtrRatio || atrRatio > config.maxAtrRatio) {
                 return FilterDecision.Rejected(

@@ -425,6 +425,14 @@ fun ResultsScreen(
                 )
             }
 
+            // OBS_ON vs OBS_OFF Scientific Benchmark Card (isolated per OTC / REAL)
+            item {
+                ObsComparisonBenchmarkCard(
+                    comparison = labState.obsComparison,
+                    isOtc = labState.isOtc
+                )
+            }
+
             // Feature E: Live Journal Equity Curve & Monte Carlo 100-Trade Risk Simulator
             item {
                 JournalEquityCurveCard(
@@ -719,6 +727,17 @@ private fun TradeResultCard(
                     }
                     Surface(
                         shape = RoundedCornerShape(6.dp),
+                        color = if (trade.obsMode.equals("ON", ignoreCase = true)) CyanPulseDim else ObsidianSurfaceHigh
+                    ) {
+                        Text(
+                            text = "OBS:${trade.obsMode}",
+                            style = MonoTextStyles.microMetric,
+                            color = if (trade.obsMode.equals("ON", ignoreCase = true)) CyanPulse else InkMuted,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
                         color = outcomeColor.copy(alpha = 0.16f)
                     ) {
                         Text(
@@ -966,3 +985,146 @@ private fun ManualPaperEntryDialog(
         }
     )
 }
+
+@Composable
+private fun ObsComparisonBenchmarkCard(
+    comparison: com.example.engine.ObsComparisonSummary,
+    isOtc: Boolean
+) {
+    val marketLabel = if (isOtc) "OTC" else "REAL"
+    val statusColor = when {
+        comparison.isNonViable -> CrimsonBear
+        comparison.isOutperforming -> EmeraldBull
+        else -> AmberWarn
+    }
+    val statusLabel = when {
+        comparison.isNonViable -> tr(
+            "NON-VIABLE (N>=300): OBS_ON বেসলাইনকে হারাতে পারেনি",
+            "NON-VIABLE (N>=300): OBS_ON underperforms baseline"
+        )
+        comparison.isOutperforming -> tr(
+            "OUTPERFORMING (N>=300): OBS_ON বেসলাইনের চেয়ে ভালো",
+            "OUTPERFORMING (N>=300): OBS_ON beats baseline"
+        )
+        else -> tr(
+            "বেঞ্চমার্ক সংগ্রহ চলছে (${comparison.obsOn.totalDecided}/300)",
+            "Benchmarking in progress (${comparison.obsOn.totalDecided}/300)"
+        )
+    }
+
+    ObsidianCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("obs_comparison_card"),
+        borderColor = statusColor.copy(alpha = 0.5f)
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = tr("OBS_ON বনাম OBS_OFF ($marketLabel)", "OBS_ON vs OBS_OFF ($marketLabel)"),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = statusColor.copy(alpha = 0.16f),
+                    border = BorderStroke(1.dp, statusColor.copy(alpha = 0.5f))
+                ) {
+                    Text(
+                        text = when {
+                            comparison.isNonViable -> "NON-VIABLE"
+                            comparison.isOutperforming -> "VIABLE+"
+                            else -> "${comparison.obsOn.totalDecided}/300"
+                        },
+                        style = MonoTextStyles.microMetric.copy(fontWeight = FontWeight.Bold),
+                        color = statusColor,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                ObsCohortColumn(
+                    title = "OBS_ON (120s)",
+                    stats = comparison.obsOn,
+                    accent = CyanPulse,
+                    modifier = Modifier.weight(1f)
+                )
+                ObsCohortColumn(
+                    title = "OBS_OFF (Base)",
+                    stats = comparison.obsOff,
+                    accent = InkSecondary,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            Text(
+                text = statusLabel,
+                style = MaterialTheme.typography.bodySmall,
+                color = statusColor
+            )
+        }
+    }
+}
+
+@Composable
+private fun ObsCohortColumn(
+    title: String,
+    stats: MarketStats,
+    accent: androidx.compose.ui.graphics.Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(12.dp),
+        color = ObsidianSurfaceHigh,
+        border = BorderStroke(1.dp, ObsidianOutline)
+    ) {
+        Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = title,
+                style = MonoTextStyles.compactMetric.copy(fontWeight = FontWeight.Bold),
+                color = accent
+            )
+            Text(
+                text = "N=${stats.totalDecided} (W:${stats.wins} L:${stats.losses})",
+                style = MonoTextStyles.microMetric,
+                color = InkSecondary
+            )
+            Text(
+                text = "WR: ${if (stats.totalDecided > 0) formatPercent(stats.winRate) else "--"}",
+                style = MonoTextStyles.compactMetric.copy(fontWeight = FontWeight.Bold),
+                color = if (stats.totalDecided > 0 && stats.winRate > stats.breakEvenRate) EmeraldBull else MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = "Exp: ${if (stats.totalDecided > 0) String.format(Locale.US, "%+.2f%%", stats.expectancyPct) else "--"}",
+                style = MonoTextStyles.microMetric,
+                color = if (stats.expectancyPct > 0.0) EmeraldBull else if (stats.totalDecided > 0) CrimsonBear else InkMuted
+            )
+            Text(
+                text = "Win Streak: ${stats.currentWinningStreak}/${stats.maxWinningStreak}",
+                style = MonoTextStyles.microMetric,
+                color = EmeraldBull
+            )
+            Text(
+                text = "Loss Streak: ${stats.currentLosingStreak}/${stats.maxLosingStreak}",
+                style = MonoTextStyles.microMetric,
+                color = CrimsonBear
+            )
+        }
+    }
+}
+

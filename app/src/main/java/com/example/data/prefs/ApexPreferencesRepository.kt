@@ -82,12 +82,33 @@ class ApexPreferencesRepository(private val context: Context) {
         val TELEGRAM_BOT_TOKEN = stringPreferencesKey("telegram_bot_token")
         val TELEGRAM_CHAT_ID = stringPreferencesKey("telegram_chat_id")
         val CUSTOM_WEBHOOK_URL = stringPreferencesKey("custom_webhook_url")
+        // Modular Control Center rules & 1m/2m/3m/5m analysis timeframe
+        val OBS_120S_ENABLED = booleanPreferencesKey("obs_120s_enabled")
+        val ANALYSIS_TIMEFRAME = stringPreferencesKey("analysis_timeframe")
+        val ENABLE_PAYOUT_BLOCK = booleanPreferencesKey("ctrl_enable_payout_block")
+        val ENABLE_CONFLUENCE_SIGNALS = booleanPreferencesKey("ctrl_enable_confluence_signals")
+        val ENABLE_SR_REJECTION_FILTER = booleanPreferencesKey("ctrl_enable_sr_rejection_filter")
+        val ENABLE_HTF_BIAS_BLOCK = booleanPreferencesKey("ctrl_enable_htf_bias_block")
+        val ENABLE_RSI_EXHAUSTION_FILTER = booleanPreferencesKey("ctrl_enable_rsi_exhaustion_filter")
+        val ENABLE_WARMUP_GUARD = booleanPreferencesKey("ctrl_enable_warmup_guard")
+        val ENABLE_ATR_FILTER = booleanPreferencesKey("ctrl_enable_atr_filter")
+        val ENABLE_UTC_SESSION_GUARD = booleanPreferencesKey("ctrl_enable_utc_session_guard")
+        val ENABLE_SPREAD_GUARD = booleanPreferencesKey("ctrl_enable_spread_guard")
+        val ENABLE_LATENCY_GUARD = booleanPreferencesKey("ctrl_enable_latency_guard")
+        val ENABLE_LOSS_LIMIT_GUARD = booleanPreferencesKey("ctrl_enable_loss_limit_guard")
     }
 
     val settings: Flow<ScannerSettings> = context.apexPrefsDataStore.data.map { prefs ->
-        val stageName = prefs[Keys.WORKFLOW_STAGE] ?: WorkflowStage.HTF_15M_1H.name
+        val stageName = prefs[Keys.WORKFLOW_STAGE] ?: WorkflowStage.M1.name
         val stage = runCatching { WorkflowStage.valueOf(stageName) }
-            .getOrDefault(WorkflowStage.HTF_15M_1H)
+            .getOrDefault(WorkflowStage.M1)
+        val tfName = prefs[Keys.ANALYSIS_TIMEFRAME] ?: com.example.strategy.model.Timeframe.M1.name
+        val analysisTf = runCatching { com.example.strategy.model.Timeframe.valueOf(tfName) }
+            .getOrDefault(com.example.strategy.model.Timeframe.M1)
+            .let {
+                if (it in com.example.strategy.model.Timeframe.analysisOptions) it
+                else com.example.strategy.model.Timeframe.M1
+            }
         val modeName = prefs[Keys.MARKET_MODE] ?: MarketMode.AUTO.name
         val marketMode = runCatching { MarketMode.valueOf(modeName) }
             .getOrDefault(MarketMode.AUTO)
@@ -103,11 +124,12 @@ class ApexPreferencesRepository(private val context: Context) {
             minPayoutPercent = prefs[Keys.MIN_PAYOUT] ?: 85,
             maxConsecutiveLosses = prefs[Keys.MAX_CONSEC_LOSSES] ?: 3,
             maxLatencyMs = prefs[Keys.MAX_LATENCY_MS] ?: 1500L,
-            defaultExpirySeconds = prefs[Keys.DEFAULT_EXPIRY] ?: 60,
+            defaultExpirySeconds = prefs[Keys.DEFAULT_EXPIRY] ?: (analysisTf.durationMs / 1000L).toInt(),
             minBodyRatio = prefs[Keys.MIN_BODY_RATIO] ?: 0.45f,
             srRejectionThreshold = prefs[Keys.SR_REJECTION] ?: 0.35f,
             tickRecorderEnabled = prefs[Keys.TICK_RECORDER] ?: false,
             activeWorkflowStage = stage,
+            analysisTimeframe = analysisTf,
             portraitCrops = deserializeCrops(
                 prefs[Keys.PORTRAIT_CROPS],
                 DefaultCropPresets.portrait()
@@ -116,6 +138,18 @@ class ApexPreferencesRepository(private val context: Context) {
                 prefs[Keys.LANDSCAPE_CROPS],
                 DefaultCropPresets.landscape()
             ),
+            obs120sEnabled = prefs[Keys.OBS_120S_ENABLED] ?: false,
+            enablePayoutBlock = prefs[Keys.ENABLE_PAYOUT_BLOCK] ?: false,
+            enableConfluenceSignals = prefs[Keys.ENABLE_CONFLUENCE_SIGNALS] ?: true,
+            enableSrRejectionFilter = prefs[Keys.ENABLE_SR_REJECTION_FILTER] ?: false,
+            enableHtfBiasBlock = prefs[Keys.ENABLE_HTF_BIAS_BLOCK] ?: false,
+            enableRsiExhaustionFilter = prefs[Keys.ENABLE_RSI_EXHAUSTION_FILTER] ?: true,
+            enableWarmupGuard = prefs[Keys.ENABLE_WARMUP_GUARD] ?: false,
+            enableAtrFilter = prefs[Keys.ENABLE_ATR_FILTER] ?: false,
+            enableUtcSessionGuard = prefs[Keys.ENABLE_UTC_SESSION_GUARD] ?: false,
+            enableSpreadGuard = prefs[Keys.ENABLE_SPREAD_GUARD] ?: false,
+            enableLatencyGuard = prefs[Keys.ENABLE_LATENCY_GUARD] ?: true,
+            enableLossLimitGuard = prefs[Keys.ENABLE_LOSS_LIMIT_GUARD] ?: true,
             isNewsBlackoutActive = prefs[Keys.NEWS_BLACKOUT] ?: false,
             allowedUtcStartHour = (prefs[Keys.UTC_START_HOUR] ?: 0).coerceIn(0, 23),
             allowedUtcEndHour = (prefs[Keys.UTC_END_HOUR] ?: 23).coerceIn(0, 23),
@@ -152,8 +186,94 @@ class ApexPreferencesRepository(private val context: Context) {
         )
     }
 
+    suspend fun updateAnalysisTimeframe(tf: com.example.strategy.model.Timeframe) {
+        val safeTf = if (tf in com.example.strategy.model.Timeframe.analysisOptions) tf
+        else com.example.strategy.model.Timeframe.M1
+        val expirySec = (safeTf.durationMs / 1000L).toInt()
+        context.apexPrefsDataStore.edit {
+            it[Keys.ANALYSIS_TIMEFRAME] = safeTf.name
+            it[Keys.DEFAULT_EXPIRY] = expirySec
+            if (safeTf == com.example.strategy.model.Timeframe.M5) {
+                it[Keys.WORKFLOW_STAGE] = WorkflowStage.M5.name
+            } else {
+                it[Keys.WORKFLOW_STAGE] = WorkflowStage.M1.name
+            }
+        }
+    }
+
+    suspend fun updateObs120sEnabled(enabled: Boolean) {
+        context.apexPrefsDataStore.edit { it[Keys.OBS_120S_ENABLED] = enabled }
+    }
+
+    suspend fun updateControlRule(rule: com.example.domain.ControlRuleId, enabled: Boolean) {
+        context.apexPrefsDataStore.edit { prefs ->
+            when (rule) {
+                com.example.domain.ControlRuleId.PAYOUT_BLOCK -> prefs[Keys.ENABLE_PAYOUT_BLOCK] = enabled
+                com.example.domain.ControlRuleId.CONFLUENCE_SIGNAL -> prefs[Keys.ENABLE_CONFLUENCE_SIGNALS] = enabled
+                com.example.domain.ControlRuleId.SR_REJECTION -> prefs[Keys.ENABLE_SR_REJECTION_FILTER] = enabled
+                com.example.domain.ControlRuleId.HTF_BIAS_LOCK -> prefs[Keys.ENABLE_HTF_BIAS_BLOCK] = enabled
+                com.example.domain.ControlRuleId.EMA_TREND_FILTER -> prefs[Keys.ENABLE_EMA_RSI_FILTER] = enabled
+                com.example.domain.ControlRuleId.RSI_EXHAUSTION -> prefs[Keys.ENABLE_RSI_EXHAUSTION_FILTER] = enabled
+                com.example.domain.ControlRuleId.WARMUP_15_CANDLES -> prefs[Keys.ENABLE_WARMUP_GUARD] = enabled
+                com.example.domain.ControlRuleId.ATR_VOLATILITY -> prefs[Keys.ENABLE_ATR_FILTER] = enabled
+                com.example.domain.ControlRuleId.UTC_SESSION -> prefs[Keys.ENABLE_UTC_SESSION_GUARD] = enabled
+                com.example.domain.ControlRuleId.SPREAD_GUARD -> prefs[Keys.ENABLE_SPREAD_GUARD] = enabled
+                com.example.domain.ControlRuleId.LATENCY_GUARD -> prefs[Keys.ENABLE_LATENCY_GUARD] = enabled
+                com.example.domain.ControlRuleId.LOSS_LIMIT_GUARD -> prefs[Keys.ENABLE_LOSS_LIMIT_GUARD] = enabled
+            }
+        }
+    }
+
+    suspend fun applyControlPreset(preset: com.example.domain.ControlPreset) {
+        context.apexPrefsDataStore.edit { prefs ->
+            // Always keep Payout Block OFF on presets unless user manually enables it!
+            prefs[Keys.ENABLE_PAYOUT_BLOCK] = false
+            when (preset) {
+                com.example.domain.ControlPreset.FAST_SIGNAL -> {
+                    prefs[Keys.ENABLE_CONFLUENCE_SIGNALS] = true
+                    prefs[Keys.ENABLE_SR_REJECTION_FILTER] = false
+                    prefs[Keys.ENABLE_HTF_BIAS_BLOCK] = false
+                    prefs[Keys.ENABLE_EMA_RSI_FILTER] = false
+                    prefs[Keys.ENABLE_RSI_EXHAUSTION_FILTER] = false
+                    prefs[Keys.ENABLE_WARMUP_GUARD] = false
+                    prefs[Keys.ENABLE_ATR_FILTER] = false
+                    prefs[Keys.ENABLE_UTC_SESSION_GUARD] = false
+                    prefs[Keys.ENABLE_SPREAD_GUARD] = false
+                    prefs[Keys.ENABLE_LATENCY_GUARD] = false
+                    prefs[Keys.ENABLE_LOSS_LIMIT_GUARD] = true
+                }
+                com.example.domain.ControlPreset.BALANCED -> {
+                    prefs[Keys.ENABLE_CONFLUENCE_SIGNALS] = true
+                    prefs[Keys.ENABLE_SR_REJECTION_FILTER] = false
+                    prefs[Keys.ENABLE_HTF_BIAS_BLOCK] = false
+                    prefs[Keys.ENABLE_EMA_RSI_FILTER] = true
+                    prefs[Keys.ENABLE_RSI_EXHAUSTION_FILTER] = true
+                    prefs[Keys.ENABLE_WARMUP_GUARD] = false
+                    prefs[Keys.ENABLE_ATR_FILTER] = false
+                    prefs[Keys.ENABLE_UTC_SESSION_GUARD] = false
+                    prefs[Keys.ENABLE_SPREAD_GUARD] = false
+                    prefs[Keys.ENABLE_LATENCY_GUARD] = true
+                    prefs[Keys.ENABLE_LOSS_LIMIT_GUARD] = true
+                }
+                com.example.domain.ControlPreset.STRICT_PRO -> {
+                    prefs[Keys.ENABLE_CONFLUENCE_SIGNALS] = true
+                    prefs[Keys.ENABLE_SR_REJECTION_FILTER] = true
+                    prefs[Keys.ENABLE_HTF_BIAS_BLOCK] = true
+                    prefs[Keys.ENABLE_EMA_RSI_FILTER] = true
+                    prefs[Keys.ENABLE_RSI_EXHAUSTION_FILTER] = true
+                    prefs[Keys.ENABLE_WARMUP_GUARD] = true
+                    prefs[Keys.ENABLE_ATR_FILTER] = true
+                    prefs[Keys.ENABLE_UTC_SESSION_GUARD] = true
+                    prefs[Keys.ENABLE_SPREAD_GUARD] = true
+                    prefs[Keys.ENABLE_LATENCY_GUARD] = true
+                    prefs[Keys.ENABLE_LOSS_LIMIT_GUARD] = true
+                }
+            }
+        }
+    }
+
     suspend fun updateMinPayout(value: Int) {
-        context.apexPrefsDataStore.edit { it[Keys.MIN_PAYOUT] = value.coerceIn(50, 99) }
+        context.apexPrefsDataStore.edit { it[Keys.MIN_PAYOUT] = value.coerceIn(1, 100) }
     }
 
     suspend fun updateMaxConsecutiveLosses(value: Int) {

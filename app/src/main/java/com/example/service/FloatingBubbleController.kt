@@ -60,6 +60,10 @@ class FloatingBubbleController(private val context: Context) {
     private var stageHtfBtn: TextView? = null
     private var stageM5Btn: TextView? = null
     private var stageM1Btn: TextView? = null
+    private var tf1mBtn: TextView? = null
+    private var tf2mBtn: TextView? = null
+    private var tf3mBtn: TextView? = null
+    private var tf5mBtn: TextView? = null
     private var modeAutoBtn: TextView? = null
     private var modeOtcBtn: TextView? = null
     private var modeRealBtn: TextView? = null
@@ -272,6 +276,37 @@ class FloatingBubbleController(private val context: Context) {
             stageM5Btn = m5
             stageM1Btn = m1
 
+            // 1m / 2m / 3m / 5m Analysis Timeframe selector row
+            val tfRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(6) }
+            }
+            val tf1m = createChipButton("1m") {
+                ScannerSessionHub.onAnalysisTimeframeChanged?.invoke(com.example.strategy.model.Timeframe.M1)
+            }
+            val tf2m = createChipButton("2m") {
+                ScannerSessionHub.onAnalysisTimeframeChanged?.invoke(com.example.strategy.model.Timeframe.M2)
+            }
+            val tf3m = createChipButton("3m") {
+                ScannerSessionHub.onAnalysisTimeframeChanged?.invoke(com.example.strategy.model.Timeframe.M3)
+            }
+            val tf5m = createChipButton("5m") {
+                ScannerSessionHub.onAnalysisTimeframeChanged?.invoke(com.example.strategy.model.Timeframe.M5)
+            }
+            tfRow.addView(tf1m, LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(4) })
+            tfRow.addView(tf2m, LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(4) })
+            tfRow.addView(tf3m, LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(4) })
+            tfRow.addView(tf5m, LinearLayout.LayoutParams(0, dp(48), 1f))
+            addView(tfRow)
+
+            tf1mBtn = tf1m
+            tf2mBtn = tf2m
+            tf3mBtn = tf3m
+            tf5mBtn = tf5m
+
             // Hard Manual Market Mode Override row (AUTO | OTC | REAL)
             val modeRow = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -430,10 +465,13 @@ class FloatingBubbleController(private val context: Context) {
         }
 
         val notOnChart = state.isServiceRunning && !state.isPaused && !state.isOnChart
+        val obsActive = state.obsEnabled && !notOnChart
         val (sigColor, borderHex) = when {
             notOnChart -> Color.parseColor("#F59E0B") to "#F59E0B"
             state.signal == SignalType.UP -> Color.parseColor("#10B981") to "#10B981"
             state.signal == SignalType.DOWN -> Color.parseColor("#EF4444") to "#EF4444"
+            obsActive && state.obsPhase == "OBSERVING" -> Color.parseColor("#00E5FF") to "#00E5FF"
+            obsActive && state.obsPhase == "COOLDOWN" -> Color.parseColor("#94A3B8") to "#64748B"
             state.signal == SignalType.WAIT -> Color.parseColor("#F59E0B") to "#F59E0B"
             else -> Color.parseColor("#F59E0B") to "#EF4444"
         }
@@ -444,11 +482,31 @@ class FloatingBubbleController(private val context: Context) {
             dp(2)
         )
         bubbleSignalText?.apply {
-            text = if (notOnChart) "OFF" else state.signal.asciiLabel
+            text = when {
+                notOnChart -> "OFF"
+                state.signal == SignalType.UP -> if (obsActive) "BUY" else state.signal.asciiLabel
+                state.signal == SignalType.DOWN -> if (obsActive) "SELL" else state.signal.asciiLabel
+                obsActive -> when (state.obsPhase) {
+                    "OBSERVING" -> "OBS"
+                    "COOLDOWN" -> "CD"
+                    else -> "IDLE"
+                }
+                else -> state.signal.asciiLabel
+            }
             setTextColor(sigColor)
         }
-        bubbleTimerText?.text = if (notOnChart) "CHART" else "${state.candleSecondsRemaining}s"
-        bubblePayoutText?.text = if (notOnChart) "WAIT" else (state.payoutPercent?.let { "$it%" } ?: "--%")
+        bubbleTimerText?.text = when {
+            notOnChart -> "CHART"
+            obsActive && (state.obsPhase == "OBSERVING" || state.obsPhase == "COOLDOWN" || state.obsPhase == "DECISION") ->
+                "${state.obsRemainingSeconds}s"
+            else -> "${state.candleSecondsRemaining}s"
+        }
+        bubblePayoutText?.text = when {
+            notOnChart -> "WAIT"
+            obsActive && (state.obsPhase == "OBSERVING" || state.obsPhase == "COOLDOWN") ->
+                "Chop ${state.obsChopCount}/3"
+            else -> state.payoutPercent?.let { "$it%" } ?: "--%"
+        }
 
         menuContainer?.visibility = if (state.isMenuExpanded) View.VISIBLE else View.GONE
 
@@ -505,7 +563,20 @@ class FloatingBubbleController(private val context: Context) {
         }
 
         menuFilterText?.apply {
-            if (state.lastFilterCode == "PASSED") {
+            if (state.obsEnabled) {
+                val failNote = if (state.obsFailureReason.isNotBlank() && state.obsPhase == "COOLDOWN") {
+                    " • ${state.obsFailureReason.take(22)}"
+                } else ""
+                text = "OBS: ${state.obsPhase} ${state.obsRemainingSeconds}s • Chop ${state.obsChopCount}/3$failNote"
+                setTextColor(
+                    when (state.obsPhase) {
+                        "OBSERVING" -> Color.parseColor("#00E5FF")
+                        "DECISION" -> Color.parseColor("#10B981")
+                        "COOLDOWN" -> Color.parseColor("#F59E0B")
+                        else -> Color.parseColor("#94A3B8")
+                    }
+                )
+            } else if (state.lastFilterCode == "PASSED") {
                 text = "Filter: PASSED (${state.marketRegime})"
                 setTextColor(Color.parseColor("#10B981"))
             } else {
@@ -531,6 +602,11 @@ class FloatingBubbleController(private val context: Context) {
         updateStageChip(stageHtfBtn, state.activeWorkflowStage == WorkflowStage.HTF_15M_1H)
         updateStageChip(stageM5Btn, state.activeWorkflowStage == WorkflowStage.M5)
         updateStageChip(stageM1Btn, state.activeWorkflowStage == WorkflowStage.M1)
+
+        updateStageChip(tf1mBtn, state.activeAnalysisTimeframe == com.example.strategy.model.Timeframe.M1)
+        updateStageChip(tf2mBtn, state.activeAnalysisTimeframe == com.example.strategy.model.Timeframe.M2)
+        updateStageChip(tf3mBtn, state.activeAnalysisTimeframe == com.example.strategy.model.Timeframe.M3)
+        updateStageChip(tf5mBtn, state.activeAnalysisTimeframe == com.example.strategy.model.Timeframe.M5)
 
         updateModeChip(modeAutoBtn, state.marketMode == MarketMode.AUTO, "#003844", "#00E5FF")
         updateModeChip(modeOtcBtn, state.marketMode == MarketMode.OTC, "#3B2705", "#F59E0B")

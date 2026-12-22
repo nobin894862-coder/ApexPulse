@@ -32,7 +32,17 @@ data class MarketStats(
     val maxDrawdownPct: Double = 0.0,     // % peak-to-trough on 100.0u baseline (1.0u risk/trade)
     val currentLosingStreak: Int = 0,
     val maxLosingStreak: Int = 0,
+    val currentWinningStreak: Int = 0,
+    val maxWinningStreak: Int = 0,
     val isSampleSufficient: Boolean = false // N >= 300
+)
+
+data class ObsComparisonSummary(
+    val obsOn: MarketStats,
+    val obsOff: MarketStats,
+    val isSampleEvaluated: Boolean,   // obsOn.totalDecided >= 300
+    val isNonViable: Boolean,         // obsOn.totalDecided >= 300 and does not outperform baseline
+    val isOutperforming: Boolean      // obsOn.totalDecided >= 300 and beats baseline expectancy & win rate
 )
 
 data class SplitComparison(
@@ -85,6 +95,8 @@ object StatsCalculator {
         var maxDrawdownPct = 0.0
         var runningLossStreak = 0
         var maxLossStreak = 0
+        var runningWinStreak = 0
+        var maxWinStreak = 0
 
         for (t in chronological) {
             when (t.result) {
@@ -99,6 +111,8 @@ object StatsCalculator {
                         peakEquityUnits = equityUnits
                     }
                     runningLossStreak = 0
+                    runningWinStreak++
+                    if (runningWinStreak > maxWinStreak) maxWinStreak = runningWinStreak
                 }
                 "LOSS" -> {
                     losses++
@@ -110,6 +124,7 @@ object StatsCalculator {
                         val ddPct = ((peakEquityUnits - equityUnits) / peakEquityUnits) * 100.0
                         if (ddPct > maxDrawdownPct) maxDrawdownPct = ddPct
                     }
+                    runningWinStreak = 0
                     runningLossStreak++
                     if (runningLossStreak > maxLossStreak) maxLossStreak = runningLossStreak
                 }
@@ -119,13 +134,21 @@ object StatsCalculator {
             }
         }
 
-        // Current consecutive losing streak from most recent decided trade backward
+        // Current consecutive losing & winning streaks from most recent decided trade backward
         var currentLossStreak = 0
         for (i in chronological.lastIndex downTo 0) {
             when (chronological[i].result) {
                 "LOSS" -> currentLossStreak++
                 "WIN" -> break
                 else -> continue // skip DRAW / VOID / PENDING
+            }
+        }
+        var currentWinStreak = 0
+        for (i in chronological.lastIndex downTo 0) {
+            when (chronological[i].result) {
+                "WIN" -> currentWinStreak++
+                "LOSS" -> break
+                else -> continue
             }
         }
 
@@ -175,7 +198,35 @@ object StatsCalculator {
             maxDrawdownPct = maxDrawdownPct.coerceIn(0.0, 100.0),
             currentLosingStreak = currentLossStreak,
             maxLosingStreak = maxLossStreak,
+            currentWinningStreak = currentWinStreak,
+            maxWinningStreak = maxWinStreak,
             isSampleSufficient = decided >= 300
+        )
+    }
+
+    /**
+     * Isolates OBS_ON ("obs_mode" == "ON") vs baseline OBS_OFF performance within a single market (OTC or REAL).
+     * If N >= 300 for OBS_ON and it does not beat baseline expectancy & win rate, marks isNonViable = true.
+     */
+    fun compareObsModes(
+        trades: List<TradeResultEntity>,
+        fallbackPayoutPercent: Double = 85.0
+    ): ObsComparisonSummary {
+        val obsOnTrades = trades.filter { it.obsMode.equals("ON", ignoreCase = true) }
+        val obsOffTrades = trades.filter { !it.obsMode.equals("ON", ignoreCase = true) }
+        val obsOn = calculate(obsOnTrades, fallbackPayoutPercent)
+        val obsOff = calculate(obsOffTrades, fallbackPayoutPercent)
+        val evaluated = obsOn.totalDecided >= 300
+        val outperforming = evaluated &&
+            obsOn.expectancyPct > obsOff.expectancyPct &&
+            obsOn.winRate > obsOff.winRate
+        val nonViable = evaluated && !outperforming
+        return ObsComparisonSummary(
+            obsOn = obsOn,
+            obsOff = obsOff,
+            isSampleEvaluated = evaluated,
+            isNonViable = nonViable,
+            isOutperforming = outperforming
         )
     }
 
@@ -203,12 +254,12 @@ object StatsCalculator {
         val df = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
         val sb = StringBuilder()
         sb.appendLine(
-            "id,timestamp,pair,is_otc,mode,expiry_s,stage,direction,entry_price,expiry_price,payout_pct,result,is_hypothetical_wait,latency_ms,notes"
+            "id,timestamp,pair,is_otc,mode,expiry_s,stage,direction,entry_price,expiry_price,payout_pct,result,is_hypothetical_wait,latency_ms,notes,obs_mode"
         )
         for (t in trades) {
             val safeNotes = t.notes.replace("\"", "\"\"").replace("\n", " ")
             sb.appendLine(
-                "${t.id},${df.format(Date(t.timestampMs))},${t.pair},${t.isOtc},${t.mode},${t.expirySeconds},${t.timeframeStage},${t.direction},${t.entryPrice},${t.expiryPrice ?: ""},${t.payoutPercent},${t.result},${t.isHypotheticalWait},${t.latencyMs},\"$safeNotes\""
+                "${t.id},${df.format(Date(t.timestampMs))},${t.pair},${t.isOtc},${t.mode},${t.expirySeconds},${t.timeframeStage},${t.direction},${t.entryPrice},${t.expiryPrice ?: ""},${t.payoutPercent},${t.result},${t.isHypotheticalWait},${t.latencyMs},\"$safeNotes\",${t.obsMode}"
             )
         }
         return sb.toString()

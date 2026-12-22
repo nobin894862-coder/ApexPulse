@@ -23,7 +23,7 @@ import com.example.storage.entity.TradeJournalEntity
         TradeJournalEntity::class,
         BotCheckpointEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class ApexDatabase : RoomDatabase() {
@@ -36,7 +36,7 @@ abstract class ApexDatabase : RoomDatabase() {
     abstract fun botCheckpointDao(): BotCheckpointDao
 
     companion object {
-        const val SCHEMA_VERSION = 3
+        const val SCHEMA_VERSION = 4
 
         @Volatile
         private var INSTANCE: ApexDatabase? = null
@@ -127,6 +127,14 @@ abstract class ApexDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `trade_results` ADD COLUMN `obsMode` TEXT NOT NULL DEFAULT 'OFF'"
+                )
+            }
+        }
+
         fun getInstance(context: Context): ApexDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -135,7 +143,7 @@ abstract class ApexDatabase : RoomDatabase() {
                     "apexpulse_local.db"
                 )
                     .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { INSTANCE = it }
             }

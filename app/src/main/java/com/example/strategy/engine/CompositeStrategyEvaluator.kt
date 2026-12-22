@@ -94,7 +94,11 @@ class CompositeStrategyEvaluator {
                 maxAtrRatio = settings.maxAtrRatio,
                 allowedUtcStartHour = settings.allowedUtcStartHour,
                 allowedUtcEndHour = settings.allowedUtcEndHour,
-                isNewsBlackoutActive = settings.isNewsBlackoutActive
+                isNewsBlackoutActive = settings.isNewsBlackoutActive,
+                enableWarmupGuard = settings.enableWarmupGuard,
+                enableUtcSessionGuard = settings.enableUtcSessionGuard,
+                enableSpreadGuard = settings.enableSpreadGuard,
+                enableAtrGuard = settings.enableAtrFilter
             )
         )
         val filterDecision = filterEngine.evaluate(
@@ -138,9 +142,9 @@ class CompositeStrategyEvaluator {
             )
         }
 
-        val rationale = mutableListOf<String>("Primary S/R rejection + body ratio")
+        val rationale = mutableListOf<String>("Signal (${timeframe.displayLabel})")
 
-        // 5. Optional EMA + RSI-14 confirmation filter (when closed candles exist)
+        // 5a. Optional EMA 9/21 trend alignment filter
         if (settings.enableEmaRsiFilter && indicators != null) {
             val emaAligned = when (direction) {
                 SignalDirection.LONG -> indicators.emaFast >= indicators.emaSlow
@@ -157,7 +161,10 @@ class CompositeStrategyEvaluator {
                 )
             }
             rationale.add("EMA9/21 trend aligned")
+        }
 
+        // 5b. Optional RSI-14 exhaustion filter
+        if (settings.enableRsiExhaustionFilter && indicators != null && validClosed.size >= 3) {
             val rsiExhausted = when (direction) {
                 SignalDirection.LONG -> indicators.rsi14 >= 75.0
                 SignalDirection.SHORT -> indicators.rsi14 <= 25.0

@@ -148,6 +148,105 @@ data class ConfluenceFactorSnapshot(
     val weightPoints: Int
 )
 
+enum class ControlPreset(val labelBn: String, val labelEn: String) {
+    FAST_SIGNAL("ফাস্ট সিগন্যাল", "Fast Signal"),
+    BALANCED("ব্যালেন্সড", "Balanced"),
+    STRICT_PRO("স্ট্রিক্ট প্রো", "Strict Pro")
+}
+
+enum class ControlRuleId(
+    val serial: String,
+    val titleBn: String,
+    val titleEn: String,
+    val descBn: String,
+    val descEn: String
+) {
+    PAYOUT_BLOCK(
+        serial = "01",
+        titleBn = "পেআউট ব্লক গার্ড (Payout Block)",
+        titleEn = "Payout Block Guard",
+        descBn = "বন্ধ রাখলে ৭৭% বা ১০০% — যেকোনো পেআউটেই সিগন্যাল ব্লক হবে না।",
+        descEn = "When OFF, signals never block regardless of 77% or 100% payout."
+    ),
+    CONFLUENCE_SIGNAL(
+        serial = "02",
+        titleBn = "মাল্টি-ইন্ডিকেটর কনফ্লুয়েন্স (1m–5m)",
+        titleEn = "Multi-Indicator Confluence (1m–5m)",
+        descBn = "চালু রাখলে EMA+RSI+MACD+BB+Stoch ৬০%+ মিললেই পরিষ্কার UP/DOWN সিগন্যাল দেবে।",
+        descEn = "When ON, >=60% indicator alignment triggers clear UP/DOWN entries."
+    ),
+    SR_REJECTION(
+        serial = "03",
+        titleBn = "কঠোর S/R উইক রিজেকশন ফিল্টার",
+        titleEn = "Strict S/R Wick Rejection Filter",
+        descBn = "বন্ধ রাখলে শুধু কঠিন S/R উইকের অপেক্ষায় বসে থাকবে না; মোমেন্টাম দেখে দ্রুত এন্ট্রি দেবে।",
+        descEn = "When OFF, uses live candle momentum instead of waiting for extreme S/R wicks."
+    ),
+    HTF_BIAS_LOCK(
+        serial = "04",
+        titleBn = "HTF 15m/1h ও 5m ট্রেন্ড লক",
+        titleEn = "HTF 15m/1h & 5m Bias Lock",
+        descBn = "বন্ধ রাখলে বড় টাইমফ্রেমের ট্রেন্ডের জন্য ১-৫ মিনিটের এন্ট্রি আটকে যাবে না।",
+        descEn = "When OFF, 1m–5m entries are never blocked by HTF/5m stage lock."
+    ),
+    EMA_TREND_FILTER(
+        serial = "05",
+        titleBn = "EMA 9/21 ট্রেন্ড অ্যালাইনমেন্ট",
+        titleEn = "EMA 9/21 Trend Alignment",
+        descBn = "বন্ধ রাখলে EMA9/21 বিপরীত হলেও এন্ট্রি ব্লক করবে না।",
+        descEn = "When OFF, skips EMA9/21 directional conflict rejections."
+    ),
+    RSI_EXHAUSTION(
+        serial = "06",
+        titleBn = "RSI-14 ওভারবট/ওভারসোল্ড গার্ড",
+        titleEn = "RSI-14 Exhaustion Guard",
+        descBn = "বন্ধ রাখলে RSI ৭৫+ বা ২৫- হলেও সিগন্যাল বাতিল হবে না।",
+        descEn = "When OFF, skips RSI-14 extreme overbought/oversold rejections."
+    ),
+    WARMUP_15_CANDLES(
+        serial = "07",
+        titleBn = "১৫ ক্যান্ডেল ওয়ার্মআপ অপেক্ষা",
+        titleEn = "15-Candle Warmup Wait",
+        descBn = "বন্ধ রাখলে প্রথম মিনিট থেকেই সরাসরি এনালাইসিস শুরু হবে (১৫–৭৫ মিনিট অপেক্ষা লাগবে না)।",
+        descEn = "When OFF, analyzes immediately without waiting 15 closed candles."
+    ),
+    ATR_VOLATILITY(
+        serial = "08",
+        titleBn = "ATR ভোলাটিলিটি রেঞ্জ ফিল্টার",
+        titleEn = "ATR Volatility Band Filter",
+        descBn = "বন্ধ রাখলে শান্ত বা ধীর মার্কেটেও ATR_OUT_OF_RANGE ব্লক দেখাবে না।",
+        descEn = "When OFF, skips ATR_OUT_OF_RANGE blocks on quiet or fast markets."
+    ),
+    UTC_SESSION(
+        serial = "09",
+        titleBn = "UTC সেশন সময় ফিল্টার",
+        titleEn = "UTC Session Window Guard",
+        descBn = "বন্ধ রাখলে ২৪ ঘণ্টা যেকোনো সময় মার্কেট স্ক্যান ও সিগন্যাল চালু থাকবে।",
+        descEn = "When OFF, allows 24/7 scanning without OUTSIDE_SESSION blocks."
+    ),
+    SPREAD_GUARD(
+        serial = "10",
+        titleBn = "মার্কেট স্প্রেড গার্ড",
+        titleEn = "Market Spread Guard",
+        descBn = "বন্ধ রাখলে স্প্রেড বেশি হলেও সিগন্যাল আটকাবে না।",
+        descEn = "When OFF, ignores spread threshold rejections."
+    ),
+    LATENCY_GUARD(
+        serial = "11",
+        titleBn = "ল্যাটেন্সি STALE গার্ড",
+        titleEn = "Latency STALE Guard",
+        descBn = "বন্ধ রাখলে OCR স্ক্যান সময় একটু বেশি হলেও STALE বলে এন্ট্রি আটকাবে না।",
+        descEn = "When OFF, prevents STALE lock when OCR processing exceeds latency target."
+    ),
+    LOSS_LIMIT_GUARD(
+        serial = "12",
+        titleBn = "টানা লস লিমিট কিল-সুইচ",
+        titleEn = "Consecutive Loss Limit Guard",
+        descBn = "বন্ধ রাখলে টানা লসের পরও নতুন সিগন্যাল আসা বন্ধ হবে না।",
+        descEn = "When OFF, disables automatic entry lock after consecutive losses."
+    )
+}
+
 data class ScannerSettings(
     val minPayoutPercent: Int = 85,
     val maxConsecutiveLosses: Int = 3,
@@ -156,9 +255,23 @@ data class ScannerSettings(
     val minBodyRatio: Float = 0.45f,
     val srRejectionThreshold: Float = 0.35f,
     val tickRecorderEnabled: Boolean = false,
-    val activeWorkflowStage: WorkflowStage = WorkflowStage.HTF_15M_1H,
+    val activeWorkflowStage: WorkflowStage = WorkflowStage.M1,
+    val analysisTimeframe: com.example.strategy.model.Timeframe = com.example.strategy.model.Timeframe.M1,
     val portraitCrops: Map<CropZone, NormalizedRect> = DefaultCropPresets.portrait(),
     val landscapeCrops: Map<CropZone, NormalizedRect> = DefaultCropPresets.landscape(),
+    // Modular Control Rules (serial ON/OFF switches in Controls tab)
+    val obs120sEnabled: Boolean = false,
+    val enablePayoutBlock: Boolean = false,
+    val enableConfluenceSignals: Boolean = true,
+    val enableSrRejectionFilter: Boolean = true,
+    val enableHtfBiasBlock: Boolean = false,
+    val enableRsiExhaustionFilter: Boolean = true,
+    val enableWarmupGuard: Boolean = true,
+    val enableAtrFilter: Boolean = true,
+    val enableUtcSessionGuard: Boolean = true,
+    val enableSpreadGuard: Boolean = true,
+    val enableLatencyGuard: Boolean = true,
+    val enableLossLimitGuard: Boolean = true,
     // Module 2: Market Filter & Strategy hardening configs
     val isNewsBlackoutActive: Boolean = false,
     val allowedUtcStartHour: Int = 0,
@@ -216,7 +329,8 @@ data class LiveScannerState(
     val lastLatencyMs: Long = 0L,
     val riskStatus: RiskStatus = RiskStatus.OK,
     val consecutiveLosses: Int = 0,
-    val activeWorkflowStage: WorkflowStage = WorkflowStage.HTF_15M_1H,
+    val activeWorkflowStage: WorkflowStage = WorkflowStage.M1,
+    val activeAnalysisTimeframe: com.example.strategy.model.Timeframe = com.example.strategy.model.Timeframe.M1,
     val htfBias: SignalType = SignalType.WAIT,
     val m5Bias: SignalType = SignalType.WAIT,
     val tickRecorderEnabled: Boolean = false,
@@ -273,5 +387,14 @@ data class LiveScannerState(
     val sessionVolatilityStatus: String = "IDLE",
     val asianActivityScore: Float = 0f,
     val londonActivityScore: Float = 0f,
-    val newYorkActivityScore: Float = 0f
+    val newYorkActivityScore: Float = 0f,
+    // Hardcoded 120-Second Multi-Criteria Observation State Machine (OBS_120S) telemetry
+    val obsEnabled: Boolean = false,
+    val obsPhase: String = "IDLE",
+    val obsRemainingSeconds: Int = 0,
+    val obsChopCount: Int = 0,
+    val obsP0: Double? = null,
+    val obsP60: Double? = null,
+    val obsP120: Double? = null,
+    val obsFailureReason: String = ""
 )

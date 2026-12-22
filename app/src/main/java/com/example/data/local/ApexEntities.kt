@@ -19,7 +19,8 @@ data class TradeResultEntity(
     val result: String, // PENDING, WIN, LOSS, DRAW, VOID
     val isHypotheticalWait: Boolean = false,
     val latencyMs: Long = 0L,
-    val notes: String = ""
+    val notes: String = "",
+    val obsMode: String = "OFF"
 )
 
 @Entity(tableName = "recorded_ticks")

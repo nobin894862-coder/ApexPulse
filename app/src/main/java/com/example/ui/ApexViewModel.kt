@@ -68,7 +68,8 @@ data class MarketLabUiState(
     val hypotheticalWaitDesc: List<TradeResultEntity> = emptyList(),
     val stats: MarketStats = StatsCalculator.calculate(emptyList()),
     val split: SplitComparison = StatsCalculator.chronologicalSplit(emptyList()),
-    val equityCurvePoints: List<Double> = emptyList()
+    val equityCurvePoints: List<Double> = emptyList(),
+    val obsComparison: com.example.engine.ObsComparisonSummary = StatsCalculator.compareObsModes(emptyList())
 )
 
 data class CalibrationOcrPreview(
@@ -237,7 +238,8 @@ class ApexViewModel(application: Application) : AndroidViewModel(application) {
             hypotheticalWaitDesc = activeWait,
             stats = StatsCalculator.calculate(activeAsc, minPayout.toDouble()),
             split = StatsCalculator.chronologicalSplit(activeAsc, minPayout.toDouble()),
-            equityCurvePoints = StatsCalculator.computeEquityCurvePoints(activeAsc)
+            equityCurvePoints = StatsCalculator.computeEquityCurvePoints(activeAsc),
+            obsComparison = StatsCalculator.compareObsModes(activeAsc, minPayout.toDouble())
         )
     }.stateIn(
         scope = viewModelScope,
@@ -375,6 +377,52 @@ class ApexViewModel(application: Application) : AndroidViewModel(application) {
     fun updateAppLanguage(lang: com.example.data.prefs.AppLanguage) {
         viewModelScope.launch {
             prefsRepo.updateAppLanguage(lang)
+        }
+    }
+
+    fun updateAnalysisTimeframe(tf: Timeframe) {
+        viewModelScope.launch {
+            prefsRepo.updateAnalysisTimeframe(tf)
+            ScannerSessionHub.update {
+                it.copy(
+                    activeAnalysisTimeframe = tf,
+                    activeWorkflowStage = if (tf == Timeframe.M5) WorkflowStage.M5 else WorkflowStage.M1
+                )
+            }
+        }
+    }
+
+    fun updateObs120sEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsRepo.updateObs120sEnabled(enabled)
+            ScannerSessionHub.update {
+                if (!enabled) {
+                    it.copy(
+                        obsEnabled = false,
+                        obsPhase = "IDLE",
+                        obsRemainingSeconds = 0,
+                        obsChopCount = 0,
+                        obsP0 = null,
+                        obsP60 = null,
+                        obsP120 = null,
+                        obsFailureReason = ""
+                    )
+                } else {
+                    it.copy(obsEnabled = true)
+                }
+            }
+        }
+    }
+
+    fun updateControlRule(rule: com.example.domain.ControlRuleId, enabled: Boolean) {
+        viewModelScope.launch {
+            prefsRepo.updateControlRule(rule, enabled)
+        }
+    }
+
+    fun applyControlPreset(preset: com.example.domain.ControlPreset) {
+        viewModelScope.launch {
+            prefsRepo.applyControlPreset(preset)
         }
     }
 
@@ -682,7 +730,8 @@ class ApexViewModel(application: Application) : AndroidViewModel(application) {
                 result = result,
                 isHypotheticalWait = direction == "WAIT",
                 latencyMs = latencyMs,
-                notes = notes.trim()
+                notes = notes.trim(),
+                obsMode = if (settings.value.obs120sEnabled) "ON" else "OFF"
             )
             dataRepo.insertTrade(entity)
         }

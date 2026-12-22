@@ -83,8 +83,8 @@ class SignalEngine {
             )
         }
 
-        // 3. LatencyGuard: strictly mark STALE and hide entry call if latency > threshold (default 1500ms)
-        if (latencyMs > settings.maxLatencyMs) {
+        // 3. LatencyGuard: strictly mark STALE only when enabled
+        if (settings.enableLatencyGuard && latencyMs > settings.maxLatencyMs) {
             return SignalEvaluation(
                 signal = SignalType.STALE,
                 hasEntryCall = false,
@@ -95,20 +95,22 @@ class SignalEngine {
             )
         }
 
-        if (latestPrice == null || support == null || resistance == null) {
+        if (latestPrice == null || (settings.enableSrRejectionFilter && (support == null || resistance == null))) {
             return SignalEvaluation(
                 signal = SignalType.WAIT,
                 hasEntryCall = false,
                 riskStatus = riskStatus,
                 supportLevel = support,
                 resistanceLevel = resistance,
-                reason = "S/R লেভেল তৈরির জন্য ডেটা সংগ্রহ হচ্ছে (${priceHistory.size}/$MIN_POINTS_FOR_SR)"
+                reason = "S/R ও প্রাইস ডেটা সংগ্রহ হচ্ছে (${priceHistory.size}/$MIN_POINTS_FOR_SR)"
             )
         }
 
-        val srSpan = (resistance - support).coerceAtLeast(latestPrice * 0.00005)
-        val distToSupport = abs(latestPrice - support) / srSpan
-        val distToResistance = abs(resistance - latestPrice) / srSpan
+        val effectiveSupport = support ?: latestPrice
+        val effectiveResistance = resistance ?: latestPrice
+        val srSpan = (effectiveResistance - effectiveSupport).coerceAtLeast(latestPrice * 0.00005)
+        val distToSupport = abs(latestPrice - effectiveSupport) / srSpan
+        val distToResistance = abs(effectiveResistance - latestPrice) / srSpan
 
         val nearSupport = distToSupport <= 0.28
         val nearResistance = distToResistance <= 0.28
@@ -123,41 +125,68 @@ class SignalEngine {
             candle.bodyRatio >= settings.minBodyRatio &&
             candle.color == CandleColor.BEAR
 
-        // Check HTF/5m alignment only when stage is M1 (Watch 1m)
-        val htfBlocksUp = settings.activeWorkflowStage == WorkflowStage.M1 && htfBias == SignalType.DOWN
-        val htfBlocksDown = settings.activeWorkflowStage == WorkflowStage.M1 && htfBias == SignalType.UP
-        val m5BlocksUp = settings.activeWorkflowStage == WorkflowStage.M1 && m5Bias == SignalType.DOWN
-        val m5BlocksDown = settings.activeWorkflowStage == WorkflowStage.M1 && m5Bias == SignalType.UP
+        // Fast momentum path when strict S/R rejection filter is switched OFF
+        val recentAvg = if (priceHistory.size >= 3) {
+            priceHistory.take((priceHistory.size - 1).coerceAtLeast(1)).average()
+        } else {
+            latestPrice
+        }
+        val bullMomentum = !settings.enableSrRejectionFilter &&
+            candle.color == CandleColor.BULL &&
+            (candle.bodyRatio >= 0.30f || candle.lowerWickRatio >= 0.25f) &&
+            latestPrice >= recentAvg
+        val bearMomentum = !settings.enableSrRejectionFilter &&
+            candle.color == CandleColor.BEAR &&
+            (candle.bodyRatio >= 0.30f || candle.upperWickRatio >= 0.25f) &&
+            latestPrice <= recentAvg
+
+        // Check HTF/5m alignment only when enabled AND stage is M1
+        val enforceHtfBlock = settings.enableHtfBiasBlock && settings.activeWorkflowStage == WorkflowStage.M1
+        val htfBlocksUp = enforceHtfBlock && htfBias == SignalType.DOWN
+        val htfBlocksDown = enforceHtfBlock && htfBias == SignalType.UP
+        val m5BlocksUp = enforceHtfBlock && m5Bias == SignalType.DOWN
+        val m5BlocksDown = enforceHtfBlock && m5Bias == SignalType.UP
+
+        val bullTrigger = bullRejection || bullMomentum
+        val bearTrigger = bearRejection || bearMomentum
 
         val rawSignal = when {
-            bullRejection && !htfBlocksUp && !m5BlocksUp -> SignalType.UP
-            bearRejection && !htfBlocksDown && !m5BlocksDown -> SignalType.DOWN
+            bullTrigger && !htfBlocksUp && !m5BlocksUp -> SignalType.UP
+            bearTrigger && !htfBlocksDown && !m5BlocksDown -> SignalType.DOWN
             else -> SignalType.WAIT
         }
 
-        val riskBlocked = riskStatus == RiskStatus.BLOCK_LOW_PAYOUT ||
-            riskStatus == RiskStatus.BLOCK_LOSS_LIMIT
+        val riskBlocked = (settings.enablePayoutBlock && riskStatus == RiskStatus.BLOCK_LOW_PAYOUT) ||
+            (settings.enableLossLimitGuard && riskStatus == RiskStatus.BLOCK_LOSS_LIMIT)
 
-        // Strictly never emit entry call on WAIT, STALE, or RiskGuard block
+        val stageAllowsEntry = !settings.enableHtfBiasBlock || settings.activeWorkflowStage == WorkflowStage.M1
         val canEnter = (rawSignal == SignalType.UP || rawSignal == SignalType.DOWN) &&
             !riskBlocked &&
-            settings.activeWorkflowStage == WorkflowStage.M1
+            stageAllowsEntry
 
         val reason = when {
             riskStatus == RiskStatus.BLOCK_LOSS_LIMIT ->
                 "টানা লস লিমিট স্পর্শ করেছে ($consecutiveLosses/${settings.maxConsecutiveLosses})"
             riskStatus == RiskStatus.BLOCK_LOW_PAYOUT ->
                 "পেআউট ${payoutPercent ?: 0}% < ${settings.minPayoutPercent}% (ব্লক)"
-            rawSignal == SignalType.UP ->
+            rawSignal == SignalType.UP && bullRejection ->
                 "সাপোর্ট রিজেকশন (${(candle.lowerWickRatio * 100).toInt()}%) + বডি ${(candle.bodyRatio * 100).toInt()}%"
-            rawSignal == SignalType.DOWN ->
+            rawSignal == SignalType.DOWN && bearRejection ->
                 "রেজিস্ট্যান্স রিজেকশন (${(candle.upperWickRatio * 100).toInt()}%) + বডি ${(candle.bodyRatio * 100).toInt()}%"
-            bullRejection && (htfBlocksUp || m5BlocksUp) ->
+            rawSignal == SignalType.UP ->
+                "বুলিশ মোমেন্টাম পুশ (${settings.analysisTimeframe.displayLabel}) + বডি ${(candle.bodyRatio * 100).toInt()}%"
+            rawSignal == SignalType.DOWN ->
+                "বেয়ারিশ মোমেন্টাম পুশ (${settings.analysisTimeframe.displayLabel}) + বডি ${(candle.bodyRatio * 100).toInt()}%"
+            bullTrigger && (htfBlocksUp || m5BlocksUp) ->
                 "HTF/5m ট্রেন্ড বিপরীত — এন্ট্রি বাতিল"
-            bearRejection && (htfBlocksDown || m5BlocksDown) ->
+            bearTrigger && (htfBlocksDown || m5BlocksDown) ->
                 "HTF/5m ট্রেন্ড বিপরীত — এন্ট্রি বাতিল"
             else ->
-                "স্পষ্ট S/R রিজেকশন + বডি কনফার্মেশন নেই"
+                if (settings.enableSrRejectionFilter) {
+                    "স্পষ্ট S/R রিজেকশন + বডি কনফার্মেশন নেই"
+                } else {
+                    "কনফ্লুয়েন্স ও মোমেন্টাম সিগন্যাল বিশ্লেষণ চলছে (${settings.analysisTimeframe.displayLabel})"
+                }
         }
 
         return SignalEvaluation(
@@ -175,10 +204,10 @@ class SignalEngine {
         consecutiveLosses: Int,
         settings: ScannerSettings
     ): RiskStatus {
-        if (consecutiveLosses >= settings.maxConsecutiveLosses) {
+        if (settings.enableLossLimitGuard && consecutiveLosses >= settings.maxConsecutiveLosses) {
             return RiskStatus.BLOCK_LOSS_LIMIT
         }
-        if (payoutPercent != null && payoutPercent < settings.minPayoutPercent) {
+        if (settings.enablePayoutBlock && payoutPercent != null && payoutPercent < settings.minPayoutPercent) {
             return if (payoutPercent < settings.minPayoutPercent - 3) {
                 RiskStatus.BLOCK_LOW_PAYOUT
             } else {

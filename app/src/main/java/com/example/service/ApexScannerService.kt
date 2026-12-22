@@ -109,6 +109,7 @@ class ApexScannerService : Service() {
     private val candleAggregator = ClosedCandleAggregator()
     private val strategyEvaluator = CompositeStrategyEvaluator()
     private val sessionHeatmapTracker = SessionHeatmapTracker()
+    private val observationStateMachine = com.example.engine.ObservationStateMachine()
 
     private var mediaProjection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
@@ -232,20 +233,37 @@ class ApexScannerService : Service() {
                 )
             }
         }
+        ScannerSessionHub.onAnalysisTimeframeChanged = { tf ->
+            latestSettings = latestSettings.copy(
+                analysisTimeframe = tf,
+                defaultExpirySeconds = (tf.durationMs / 1000L).toInt()
+            )
+            serviceScope.launch {
+                prefsRepo.updateAnalysisTimeframe(tf)
+            }
+            ScannerSessionHub.update {
+                it.copy(activeAnalysisTimeframe = tf)
+            }
+        }
 
         settingsJob = serviceScope.launch {
             prefsRepo.settings.collect { settings ->
                 latestSettings = settings
+                if (!settings.obs120sEnabled) {
+                    observationStateMachine.reset()
+                }
                 ScannerSessionHub.update {
                     val effectiveOtc = MarketModeResolver.resolveIsOtc(settings.marketMode, null, it.isOtc)
                     it.copy(
                         activeWorkflowStage = settings.activeWorkflowStage,
+                        activeAnalysisTimeframe = settings.analysisTimeframe,
                         tickRecorderEnabled = settings.tickRecorderEnabled,
                         marketMode = settings.marketMode,
                         isOtc = effectiveOtc,
                         pair = MarketModeResolver.normalizePairLabel(it.pair, settings.marketMode),
                         newsBlackoutBypassedForOtc = settings.isNewsBlackoutActive &&
-                            MarketModeResolver.shouldBypassNewsBlackout(settings.marketMode, effectiveOtc)
+                            MarketModeResolver.shouldBypassNewsBlackout(settings.marketMode, effectiveOtc),
+                        obsEnabled = settings.obs120sEnabled
                     )
                 }
             }
@@ -384,6 +402,7 @@ class ApexScannerService : Service() {
         // Rebuild VirtualDisplay to match rotated physical WindowMetrics.bounds
         setupVirtualDisplay()
         consensusVoter.reset(clearPairLock = false)
+        observationStateMachine.reset("RESET_NOT_ON_CHART")
 
         // Pause cleanly as NOT_ON_CHART until next anchor check confirms rotated Buy/Sell buttons
         ScannerSessionHub.update {
@@ -393,6 +412,12 @@ class ApexScannerService : Service() {
                 hasEntryCall = false,
                 signalExpiresAtWallMs = 0L,
                 lastOrientationIsLandscape = isLand,
+                obsPhase = "IDLE",
+                obsRemainingSeconds = 0,
+                obsChopCount = 0,
+                obsP0 = null,
+                obsP60 = null,
+                obsP120 = null,
                 signalReason = "স্ক্রিন রোটেশন — নতুন অ্যানকর যাচাই হচ্ছে"
             )
         }
@@ -603,11 +628,17 @@ class ApexScannerService : Service() {
                 val currentState = ScannerSessionHub.state.value
 
                 if (currentState.health.isHalted) {
+                    if (latestSettings.obs120sEnabled) {
+                        observationStateMachine.reset("RESET_HALTED")
+                    }
                     ScannerSessionHub.update {
                         it.copy(
                             isCaptureMasked = true,
                             hasEntryCall = false,
                             signalExpiresAtWallMs = 0L,
+                            obsPhase = "IDLE",
+                            obsRemainingSeconds = 0,
+                            obsChopCount = 0,
                             signalReason = it.health.haltReason.ifEmpty { "HALTED — Reset & Resume চাপুন" }
                         )
                     }
@@ -617,6 +648,9 @@ class ApexScannerService : Service() {
 
                 if (currentState.isAppInForeground) {
                     consensusVoter.reset(clearPairLock = false)
+                    if (latestSettings.obs120sEnabled) {
+                        observationStateMachine.reset("RESET_PAUSED_OR_MASKED")
+                    }
                     ScannerSessionHub.update {
                         it.copy(
                             isCaptureMasked = true,
@@ -625,6 +659,9 @@ class ApexScannerService : Service() {
                             hasEntryCall = false,
                             signalExpiresAtWallMs = 0L,
                             lastOcrLockReason = "PAUSED_IN_APP",
+                            obsPhase = "IDLE",
+                            obsRemainingSeconds = 0,
+                            obsChopCount = 0,
                             signalReason = "ApexPulse খোলা আছে — বাবল লুকানো ও স্ক্যান বিরত"
                         )
                     }
@@ -635,10 +672,16 @@ class ApexScannerService : Service() {
                 if (currentState.isPaused || currentState.isMenuExpanded ||
                     currentState.isLiveCalibrating || currentState.isQuickPeeking
                 ) {
+                    if (latestSettings.obs120sEnabled) {
+                        observationStateMachine.reset("RESET_PAUSED_OR_MASKED")
+                    }
                     ScannerSessionHub.update {
                         it.copy(
                             isCaptureMasked = true,
                             hasEntryCall = false,
+                            obsPhase = "IDLE",
+                            obsRemainingSeconds = 0,
+                            obsChopCount = 0,
                             signalReason = when {
                                 it.isLiveCalibrating -> "লাইভ বক্স এডিট চালু — স্ক্যান বিরত"
                                 it.isQuickPeeking -> "বক্স প্রিভিউ (৩ সে.) — স্ক্যান মাস্কড"
@@ -658,6 +701,25 @@ class ApexScannerService : Service() {
                         bitmap.recycle()
                     }
                 } else {
+                    if (latestSettings.obs120sEnabled) {
+                        observationStateMachine.onWatchdogTick(frameStartMs)?.let { obsOut ->
+                            ScannerSessionHub.update {
+                                it.copy(
+                                    signal = obsOut.signal,
+                                    hasEntryCall = obsOut.hasEntryCall,
+                                    signalExpiresAtWallMs = obsOut.expiresAtWallMs,
+                                    obsPhase = obsOut.phase.name,
+                                    obsRemainingSeconds = obsOut.remainingSeconds,
+                                    obsChopCount = obsOut.chopCrossings,
+                                    obsP0 = obsOut.p0,
+                                    obsP60 = obsOut.p60,
+                                    obsP120 = obsOut.p120,
+                                    obsFailureReason = obsOut.failureReason,
+                                    signalReason = obsOut.statusSummary
+                                )
+                            }
+                        }
+                    }
                     // Still auto-score pending trades using last valid price ONLY for matching pair
                     autoScorePendingTrades(currentState.pair, currentState.lastValidPrice, currentState.lastLatencyMs)
                 }
@@ -670,7 +732,7 @@ class ApexScannerService : Service() {
 
     /**
      * Module 2 Signal TTL Watcher: expires active entry signals back to WAIT
-     * immediately after expiresAtWallMs (5s M1/M5, 15s M15+).
+     * immediately after expiresAtWallMs (5s M1/M5, 15s M15+, or 10s -> 60s cooldown in OBS_120S).
      */
     private fun startTtlWatcher() {
         ttlWatchJob?.cancel()
@@ -678,7 +740,25 @@ class ApexScannerService : Service() {
             while (isActive) {
                 val st = ScannerSessionHub.state.value
                 val now = System.currentTimeMillis()
-                if (st.signalExpiresAtWallMs > 0L && now >= st.signalExpiresAtWallMs) {
+                if (latestSettings.obs120sEnabled && st.isOnChart && !st.isPaused) {
+                    observationStateMachine.onWatchdogTick(now)?.let { obsOut ->
+                        ScannerSessionHub.update {
+                            it.copy(
+                                signal = obsOut.signal,
+                                hasEntryCall = obsOut.hasEntryCall,
+                                signalExpiresAtWallMs = obsOut.expiresAtWallMs,
+                                obsPhase = obsOut.phase.name,
+                                obsRemainingSeconds = obsOut.remainingSeconds,
+                                obsChopCount = obsOut.chopCrossings,
+                                obsP0 = obsOut.p0,
+                                obsP60 = obsOut.p60,
+                                obsP120 = obsOut.p120,
+                                obsFailureReason = obsOut.failureReason,
+                                signalReason = obsOut.statusSummary
+                            )
+                        }
+                    }
+                } else if (st.signalExpiresAtWallMs > 0L && now >= st.signalExpiresAtWallMs) {
                     ScannerSessionHub.update {
                         if (it.signalExpiresAtWallMs > 0L && now >= it.signalExpiresAtWallMs) {
                             it.copy(
@@ -740,6 +820,9 @@ class ApexScannerService : Service() {
         )
         if (!anchorResult.isOnChart) {
             consensusVoter.reset(clearPairLock = false)
+            if (settings.obs120sEnabled) {
+                observationStateMachine.reset("RESET_NOT_ON_CHART")
+            }
             ScannerSessionHub.update {
                 it.copy(
                     isCaptureMasked = true,
@@ -752,6 +835,13 @@ class ApexScannerService : Service() {
                     consensusVotes = 0,
                     consensusState = "WAITING_VOTES",
                     lastOcrLockReason = "NOT_ON_CHART",
+                    obsPhase = "IDLE",
+                    obsRemainingSeconds = 0,
+                    obsChopCount = 0,
+                    obsP0 = null,
+                    obsP60 = null,
+                    obsP120 = null,
+                    obsFailureReason = if (settings.obs120sEnabled) "RESET_NOT_ON_CHART" else "",
                     signalReason = "NOT_ON_CHART — Buy/Sell অ্যানকর পাওয়া যায়নি, OCR বিরত",
                     lastUpdatedMs = System.currentTimeMillis()
                 )
@@ -789,7 +879,7 @@ class ApexScannerService : Service() {
         chartCrop?.recycle()
 
         // Stage 2: Strict Regex & Grammar Locking
-        val parsedPayout = PriceSanityParser.parsePayoutPercent(rawPayout) ?: prevState.payoutPercent
+        val parsedPayout = PriceSanityParser.parsePayoutFlexible(rawPayout) ?: prevState.payoutPercent
         val parsedTimer = PriceSanityParser.parseTimerSeconds(rawTimer) ?: prevState.candleSecondsRemaining
         val parsedPair = PriceSanityParser.parsePair(rawPair)
         val isOtc = MarketModeResolver.resolveIsOtc(
@@ -925,10 +1015,10 @@ class ApexScannerService : Service() {
             sessionHeatmapTracker.recordTick(nowWallMs)
         }
 
-        val activeTimeframe = when (settings.activeWorkflowStage) {
-            WorkflowStage.HTF_15M_1H -> Timeframe.M15
-            WorkflowStage.M5 -> Timeframe.M5
-            WorkflowStage.M1 -> Timeframe.M1
+        val activeTimeframe = if (settings.enableHtfBiasBlock && settings.activeWorkflowStage == WorkflowStage.HTF_15M_1H) {
+            Timeframe.M15
+        } else {
+            settings.analysisTimeframe
         }
         val closedCandles = candleAggregator.getClosedCandles(activeTimeframe)
         val newestClosed = closedCandles.lastOrNull()
@@ -1020,11 +1110,81 @@ class ApexScannerService : Service() {
             }
         }
 
+        // Feature B: Multi-Indicator Confluence Matrix (evaluated on selected 1m/2m/3m/5m window)
+        val confluence = ConfluenceEngine.evaluate(
+            closedCandles = closedCandles,
+            indicators = mod2?.indicators,
+            latestPrice = validPrice,
+            primarySrSignal = eval.signal
+        )
+
+        val riskBlocked = (settings.enablePayoutBlock && eval.riskStatus == com.example.domain.RiskStatus.BLOCK_LOW_PAYOUT) ||
+            (settings.enableLossLimitGuard && eval.riskStatus == com.example.domain.RiskStatus.BLOCK_LOSS_LIMIT)
+        val isMenuOrPaused = ScannerSessionHub.state.value.isMenuExpanded || ScannerSessionHub.state.value.isPaused
+
+        // Strictly feed live OCR frames into 120s Observation State Machine when OBS_120S is ON
+        val closedM1Candles = candleAggregator.getClosedCandles(Timeframe.M1)
+        val isSrTap = validPrice != null && eval.supportLevel != null && eval.resistanceLevel != null && run {
+            val span = (eval.resistanceLevel - eval.supportLevel).coerceAtLeast(validPrice * 0.00005)
+            val distS = kotlin.math.abs(validPrice - eval.supportLevel) / span
+            val distR = kotlin.math.abs(eval.resistanceLevel - validPrice) / span
+            distS <= 0.28 || distR <= 0.28
+        }
+        val obsOutput = observationStateMachine.onLiveFrame(
+            nowWallMs = nowWallMs,
+            obsEnabled = settings.obs120sEnabled,
+            pair = pairName,
+            latestPrice = validPrice,
+            isOnChart = true,
+            isStale = eval.signal == SignalType.STALE,
+            isPausedOrMasked = isMenuOrPaused,
+            isSrTap = isSrTap,
+            closedM1Candles = closedM1Candles
+        )
+        if (obsOutput.noTradeCode != null) {
+            filterAuditWriter.tryEnqueue(
+                FilterAuditLogEntity(
+                    timestampMs = nowWallMs,
+                    symbol = pairName,
+                    code = obsOutput.noTradeCode,
+                    reason = obsOutput.failureReason,
+                    timeframe = "OBS_120S",
+                    inferenceMs = 0.0
+                )
+            )
+        }
+
         val finalSignal: SignalType
         val finalHasEntry: Boolean
         val finalReason: String
         val expiresAtWallMs: Long
-        if (eval.signal == SignalType.STALE) {
+        if (settings.obs120sEnabled) {
+            if (eval.signal == SignalType.STALE) {
+                finalSignal = SignalType.STALE
+                finalHasEntry = false
+                finalReason = eval.reason
+                expiresAtWallMs = 0L
+            } else if (riskBlocked && obsOutput.hasEntryCall) {
+                finalSignal = SignalType.WAIT
+                finalHasEntry = false
+                finalReason = "RISK_BLOCKED: ${eval.reason}"
+                expiresAtWallMs = 0L
+            } else {
+                finalSignal = obsOutput.signal
+                finalHasEntry = obsOutput.hasEntryCall
+                finalReason = obsOutput.statusSummary
+                expiresAtWallMs = obsOutput.expiresAtWallMs
+            }
+
+            if (finalHasEntry && settings.alertsEnabled && settings.alertOnSignals) {
+                alertDispatcher.sendSignalAlert(
+                    pair = pairName,
+                    direction = finalSignal.asciiLabel,
+                    payoutPercent = parsedPayout,
+                    reason = finalReason
+                )
+            }
+        } else if (eval.signal == SignalType.STALE) {
             finalSignal = SignalType.STALE
             finalHasEntry = false
             finalReason = eval.reason
@@ -1040,10 +1200,34 @@ class ApexScannerService : Service() {
             }
         } else {
             alertDispatcher.recordFilterStatePassed()
-            finalSignal = eval.signal
-            finalHasEntry = eval.hasEntryCall && mod2?.strategySignal != null
-            finalReason = eval.reason
-            expiresAtWallMs = if (finalHasEntry) mod2?.strategySignal?.expiresAtWallMs ?: 0L else 0L
+            val primaryActionable = eval.signal == SignalType.UP || eval.signal == SignalType.DOWN
+            val confluenceActionable = !primaryActionable &&
+                !isMenuOrPaused &&
+                !riskBlocked &&
+                settings.enableConfluenceSignals &&
+                validPrice != null &&
+                confluence.scorePercent >= 60 &&
+                (confluence.bias == SignalType.UP || confluence.bias == SignalType.DOWN) &&
+                (!settings.enableHtfBiasBlock ||
+                    (prevState.htfBias != oppositeSignal(confluence.bias) && prevState.m5Bias != oppositeSignal(confluence.bias)))
+
+            if (primaryActionable) {
+                finalSignal = eval.signal
+                finalHasEntry = eval.hasEntryCall && mod2?.strategySignal != null
+                finalReason = eval.reason
+                expiresAtWallMs = if (finalHasEntry) mod2?.strategySignal?.expiresAtWallMs ?: 0L else 0L
+            } else if (confluenceActionable) {
+                finalSignal = confluence.bias
+                finalHasEntry = true
+                finalReason = "কনফ্লুয়েন্স এন্ট্রি (${confluence.scorePercent}% • ${activeTimeframe.displayLabel}) — ${confluence.bias.asciiLabel}"
+                expiresAtWallMs = nowWallMs + activeTimeframe.signalTtlMs
+            } else {
+                finalSignal = eval.signal
+                finalHasEntry = false
+                finalReason = eval.reason
+                expiresAtWallMs = 0L
+            }
+
             if (finalHasEntry && settings.alertsEnabled && settings.alertOnSignals) {
                 alertDispatcher.sendSignalAlert(
                     pair = pairName,
@@ -1059,14 +1243,6 @@ class ApexScannerService : Service() {
         ) {
             alertDispatcher.sendKillSwitchAlert(eval.reason)
         }
-
-        // Feature B: Multi-Indicator Confluence Matrix
-        val confluence = ConfluenceEngine.evaluate(
-            closedCandles = closedCandles,
-            indicators = mod2?.indicators,
-            latestPrice = validPrice,
-            primarySrSignal = eval.signal
-        )
 
         // Feature C: Session Volatility & Tick Speed Heatmap
         val atrRatio = if (validPrice != null && validPrice > 0.0 && mod2?.indicators != null) {
@@ -1115,6 +1291,7 @@ class ApexScannerService : Service() {
                 lastLatencyMs = latencyMs,
                 riskStatus = eval.riskStatus,
                 consecutiveLosses = consecutiveLosses,
+                activeAnalysisTimeframe = activeTimeframe,
                 htfBias = newHtfBias,
                 m5Bias = newM5Bias,
                 lastCandleColor = candleMetrics.color,
@@ -1167,7 +1344,15 @@ class ApexScannerService : Service() {
                 sessionVolatilityStatus = sessionSnap.volatilityRegime.name,
                 asianActivityScore = sessionSnap.asianActivityScore,
                 londonActivityScore = sessionSnap.londonActivityScore,
-                newYorkActivityScore = sessionSnap.newYorkActivityScore
+                newYorkActivityScore = sessionSnap.newYorkActivityScore,
+                obsEnabled = settings.obs120sEnabled,
+                obsPhase = obsOutput.phase.name,
+                obsRemainingSeconds = obsOutput.remainingSeconds,
+                obsChopCount = obsOutput.chopCrossings,
+                obsP0 = obsOutput.p0,
+                obsP60 = obsOutput.p60,
+                obsP120 = obsOutput.p120,
+                obsFailureReason = obsOutput.failureReason
             )
         }
 
@@ -1226,7 +1411,8 @@ class ApexScannerService : Service() {
                             result = "PENDING",
                             isHypotheticalWait = false,
                             latencyMs = latencyMs,
-                            notes = finalReason
+                            notes = finalReason,
+                            obsMode = if (settings.obs120sEnabled) "ON" else "OFF"
                         )
                     )
                     dataRepo.upsertJournal(
@@ -1267,7 +1453,8 @@ class ApexScannerService : Service() {
                             result = "PENDING",
                             isHypotheticalWait = true,
                             latencyMs = latencyMs,
-                            notes = "Hypothetical WAIT"
+                            notes = "Hypothetical WAIT",
+                            obsMode = if (settings.obs120sEnabled) "ON" else "OFF"
                         )
                     )
                 }
@@ -1356,6 +1543,7 @@ class ApexScannerService : Service() {
         scanLoopJob?.cancel()
         ttlWatchJob?.cancel()
         consensusVoter.reset(clearPairLock = true)
+        observationStateMachine.reset()
         // Flush any buffered audit/tick/candle items and save final checkpoint before teardown
         serviceScope.launch(Dispatchers.IO) {
             runCatching { tickWriter.flushRemaining() }
@@ -1454,4 +1642,10 @@ class ApexScannerService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun oppositeSignal(signal: SignalType): SignalType = when (signal) {
+        SignalType.UP -> SignalType.DOWN
+        SignalType.DOWN -> SignalType.UP
+        else -> SignalType.WAIT
+    }
 }
