@@ -154,6 +154,16 @@ enum class ControlPreset(val labelBn: String, val labelEn: String) {
     STRICT_PRO("স্ট্রিক্ট প্রো", "Strict Pro")
 }
 
+enum class ScanSpeedMode(
+    val intervalMs: Long,
+    val labelBn: String,
+    val labelEn: String
+) {
+    TURBO_350MS(350L, "টার্বো ৩৫০ms", "Turbo 350ms"),
+    FAST_500MS(500L, "ফাস্ট ৫০০ms", "Fast 500ms"),
+    STANDARD_1000MS(1000L, "স্ট্যান্ডার্ড ১s", "Standard 1s")
+}
+
 enum class ControlRuleId(
     val serial: String,
     val titleBn: String,
@@ -244,6 +254,41 @@ enum class ControlRuleId(
         titleEn = "Consecutive Loss Limit Guard",
         descBn = "বন্ধ রাখলে টানা লসের পরও নতুন সিগন্যাল আসা বন্ধ হবে না।",
         descEn = "When OFF, disables automatic entry lock after consecutive losses."
+    ),
+    FAST_CONSENSUS_2FRAME(
+        serial = "13",
+        titleBn = "২-ফ্রেম ফাস্ট OCR কনসেনসাস",
+        titleEn = "2-Frame Fast OCR Consensus",
+        descBn = "চালু রাখলে ৩ ফ্রেমের বদলে মাত্র ২ ফ্রেমেই প্রাইস লক করে দ্বিগুণ দ্রুত সিগন্যাল দেবে।",
+        descEn = "When ON, locks price in 2 in-band frames instead of 3 for ~2x faster triggers."
+    ),
+    CANDLE_OPEN_TIMING(
+        serial = "14",
+        titleBn = "ক্যান্ডেল-ওপেন এন্ট্রি টাইমিং গেট",
+        titleEn = "Candle-Open Timing Gate",
+        descBn = "চালু রাখলে ক্যান্ডেলের শেষ মুহূর্তে নয়, কেবল প্রথম ~৩৩ সেকেন্ডের ভেতর এন্ট্রি সিগন্যাল দেবে।",
+        descEn = "When ON, allows entries only in the fresh first ~33s of a candle (blocks late entries)."
+    ),
+    A_PLUS_CONFLUENCE_80(
+        serial = "15",
+        titleBn = "A+ স্ট্রং কনফ্লুয়েন্স গেট (৮০%+)",
+        titleEn = "A+ Strong Confluence Gate (80%+)",
+        descBn = "চালু রাখলে ৬০% এর বদলে ৪+ ইন্ডিকেটর (৮০%+) একমত হলে তবেই A+ সিগন্যাল দেবে।",
+        descEn = "When ON, requires >=80% multi-indicator alignment (4+ factors) for A+ signals."
+    ),
+    MTF_M5_ALIGNMENT(
+        serial = "16",
+        titleBn = "M5 ডাবল-টাইমফ্রেম ট্রেন্ড ফিল্টার",
+        titleEn = "M5 Double-Timeframe Alignment",
+        descBn = "চালু রাখলে 1m–3m সিগন্যাল অবশ্যই লাইভ 5m ক্লোজড ক্যান্ডেল ট্রেন্ডের সাথে মিলতে হবে।",
+        descEn = "When ON, requires 1m–3m entries to agree with live closed M5 candle direction."
+    ),
+    SPIKE_MOMENTUM_BOOST(
+        serial = "17",
+        titleBn = "ব্রেকআউট স্পাইক ও মোমেন্টাম বুস্ট",
+        titleEn = "Breakout Spike Momentum Boost",
+        descBn = "চালু রাখলে হাই টিক-স্পিড ও শক্তিশালী ক্যান্ডেল বডি দেখলেই দ্রুত স্পাইক এন্ট্রি দেবে।",
+        descEn = "When ON, elevates fast tick-speed + strong body breakouts into rapid boost signals."
     )
 }
 
@@ -272,6 +317,13 @@ data class ScannerSettings(
     val enableSpreadGuard: Boolean = true,
     val enableLatencyGuard: Boolean = true,
     val enableLossLimitGuard: Boolean = true,
+    // Fast & Strong Signal Pro Controls (serial 13-17 + scan speed)
+    val scanSpeedMode: ScanSpeedMode = ScanSpeedMode.FAST_500MS,
+    val enableFastConsensus: Boolean = true,
+    val enableCandleOpenTiming: Boolean = false,
+    val enableAPlusConfluence80: Boolean = false,
+    val enableMtfM5Alignment: Boolean = false,
+    val enableSpikeMomentumBoost: Boolean = true,
     // Module 2: Market Filter & Strategy hardening configs
     val isNewsBlackoutActive: Boolean = false,
     val allowedUtcStartHour: Int = 0,
@@ -396,5 +448,8 @@ data class LiveScannerState(
     val obsP0: Double? = null,
     val obsP60: Double? = null,
     val obsP120: Double? = null,
-    val obsFailureReason: String = ""
+    val obsFailureReason: String = "",
+    // Signal Strength Tier & Adaptive Scan Cadence telemetry
+    val signalStrengthTier: String = "--",
+    val activeScanIntervalMs: Long = 500L
 )

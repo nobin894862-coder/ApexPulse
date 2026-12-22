@@ -518,7 +518,11 @@ class FloatingBubbleController(private val context: Context) {
                 (state.signal == SignalType.UP || state.signal == SignalType.DOWN)
             ) {
                 visibility = View.VISIBLE
-                text = "এখনই এন্ট্রি! (${state.signal.asciiLabel})"
+                val tierSuffix = state.signalStrengthTier
+                    .takeIf { it.isNotBlank() && it != "--" }
+                    ?.let { " [$it]" }
+                    .orEmpty()
+                text = "এখনই এন্ট্রি! (${state.signal.asciiLabel})$tierSuffix"
                 setTextColor(Color.parseColor("#041016"))
                 background = createRoundedBackground(sigColor, sigColor, dp(10), 0)
             } else {
@@ -530,7 +534,7 @@ class FloatingBubbleController(private val context: Context) {
             text = if (notOnChart) {
                 "Anchor: NOT_ON_CHART"
             } else {
-                "Latency: ${state.lastLatencyMs}ms • Vote ${state.consensusVotes}/3"
+                "Lag: ${state.lastLatencyMs}ms • Scan ${state.activeScanIntervalMs}ms • V${state.consensusVotes}/3"
             }
             setTextColor(
                 if (notOnChart || state.signal == SignalType.STALE || state.lastLatencyMs > 1500L) {

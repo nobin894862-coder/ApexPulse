@@ -414,6 +414,13 @@ class ApexViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun updateScanSpeedMode(mode: com.example.domain.ScanSpeedMode) {
+        viewModelScope.launch {
+            prefsRepo.updateScanSpeedMode(mode)
+            ScannerSessionHub.update { it.copy(activeScanIntervalMs = mode.intervalMs) }
+        }
+    }
+
     fun updateControlRule(rule: com.example.domain.ControlRuleId, enabled: Boolean) {
         viewModelScope.launch {
             prefsRepo.updateControlRule(rule, enabled)

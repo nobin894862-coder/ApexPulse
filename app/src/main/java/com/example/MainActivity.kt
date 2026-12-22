@@ -487,6 +487,7 @@ private fun ApexPulseApp(
                                 settings = settings,
                                 liveState = liveState,
                                 onSelectAnalysisTimeframe = { viewModel.updateAnalysisTimeframe(it) },
+                                onSelectScanSpeedMode = { viewModel.updateScanSpeedMode(it) },
                                 onToggleObs120s = { viewModel.updateObs120sEnabled(it) },
                                 onToggleRule = { rule, enabled -> viewModel.updateControlRule(rule, enabled) },
                                 onApplyPreset = { viewModel.applyControlPreset(it) }

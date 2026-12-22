@@ -15,7 +15,7 @@ class MlKitOcrEngine {
         val image = InputImage.fromBitmap(bitmap, 0)
         recognizer.process(image)
             .addOnSuccessListener { result ->
-                if (cont.isActive) cont.resume(result.text ?: "")
+                if (cont.isActive) cont.resume(result.text)
             }
             .addOnFailureListener {
                 if (cont.isActive) cont.resume("")

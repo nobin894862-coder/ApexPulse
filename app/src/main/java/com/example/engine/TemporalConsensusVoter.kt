@@ -57,6 +57,15 @@ class TemporalConsensusVoter(
     private var lockedDecimals: Int? = null
     private val consensusDecimalsHistory = mutableListOf<Int>()
 
+    @Volatile
+    private var fastTwoFrameMode: Boolean = false
+
+    fun setFastMode(enabled: Boolean) {
+        fastTwoFrameMode = enabled
+    }
+
+    fun isFastMode(): Boolean = fastTwoFrameMode
+
     fun currentLockedDecimals(): Int? = lockedDecimals
     fun currentBufferSize(): Int = buffer.size
     fun currentConsecutiveOutliers(): Int = consecutiveOutliers
@@ -88,7 +97,7 @@ class TemporalConsensusVoter(
     }
 
     /**
-     * Submits a regex-validated single-frame reading into the 3-frame consensus pipeline.
+     * Submits a regex-validated single-frame reading into the consensus pipeline.
      * Single-frame reads are never emitted immediately (always Pending until >= 2 frames agree).
      */
     fun submit(
@@ -148,21 +157,7 @@ class TemporalConsensusVoter(
 
         if (winner != null && voteCount >= requiredVotes) {
             val acceptedEntry = winner.value.last()
-
-            // Dynamically lock pair decimal precision from the first 3 consensus ticks
-            if (lockedDecimals == null && acceptedEntry.decimalCount in 2..5) {
-                consensusDecimalsHistory.add(acceptedEntry.decimalCount)
-                if (consensusDecimalsHistory.size >= decimalLockTicksRequired) {
-                    val modeDecimals = consensusDecimalsHistory
-                        .groupingBy { it }
-                        .eachCount()
-                        .maxByOrNull { it.value }
-                        ?.key
-                    if (modeDecimals != null) {
-                        lockedDecimals = modeDecimals
-                    }
-                }
-            }
+            recordDecimalPrecision(acceptedEntry.decimalCount)
 
             return ConsensusResult.Accepted(
                 price = acceptedEntry.price,
@@ -174,10 +169,46 @@ class TemporalConsensusVoter(
             )
         }
 
+        // Serial 13: Fast 2-Frame In-Band OCR Consensus (locks when 2 consecutive frames
+        // have matching decimal precision and <= 0.15% price delta on an active ticking chart).
+        if (fastTwoFrameMode && buffer.size >= 2) {
+            val list = buffer.toList()
+            val prev = list[list.size - 2]
+            val curr = list[list.size - 1]
+            val relDelta = if (prev.price > 0.0) abs(curr.price - prev.price) / prev.price else 1.0
+            if (prev.decimalCount == curr.decimalCount && relDelta <= 0.0015) {
+                recordDecimalPrecision(curr.decimalCount)
+                return ConsensusResult.Accepted(
+                    price = curr.price,
+                    formatted = curr.formatted,
+                    votes = maxOf(voteCount, 2),
+                    bufferSize = buffer.size,
+                    decimalCount = curr.decimalCount,
+                    lockedDecimals = lockedDecimals
+                )
+            }
+        }
+
         return ConsensusResult.Pending(
             votes = voteCount.coerceAtLeast(1),
             bufferSize = buffer.size,
             lockedDecimals = lockedDecimals
         )
+    }
+
+    private fun recordDecimalPrecision(decimalCount: Int) {
+        if (lockedDecimals == null && decimalCount in 2..5) {
+            consensusDecimalsHistory.add(decimalCount)
+            if (consensusDecimalsHistory.size >= decimalLockTicksRequired) {
+                val modeDecimals = consensusDecimalsHistory
+                    .groupingBy { it }
+                    .eachCount()
+                    .maxByOrNull { it.value }
+                    ?.key
+                if (modeDecimals != null) {
+                    lockedDecimals = modeDecimals
+                }
+            }
+        }
     }
 }

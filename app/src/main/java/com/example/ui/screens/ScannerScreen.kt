@@ -25,13 +25,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ScreenShare
 import androidx.compose.material.icons.rounded.CropFree
 import androidx.compose.material.icons.rounded.FiberManualRecord
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.ScreenShare
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.VerifiedUser
@@ -326,7 +326,11 @@ fun ScannerScreen(
                                     (liveState.signal == SignalType.UP || liveState.signal == SignalType.DOWN) -> {
                                     bannerBg = if (liveState.signal == SignalType.UP) EmeraldBull else CrimsonBear
                                     bannerFg = InkOnAccent
-                                    bannerText = "${stringResource(R.string.label_entry_now)} (${liveState.signal.asciiLabel})"
+                                    val tierSuffix = liveState.signalStrengthTier
+                                        .takeIf { it.isNotBlank() && it != "--" }
+                                        ?.let { " • [$it]" }
+                                        .orEmpty()
+                                    bannerText = "${stringResource(R.string.label_entry_now)} (${liveState.signal.asciiLabel})$tierSuffix"
                                 }
                                 else -> {
                                     bannerBg = AmberWarnDim
@@ -497,6 +501,33 @@ fun ScannerScreen(
                                             color = if (liveState.isBudgetExceeded) AmberWarn else InkMuted
                                         )
                                     }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        val tierColor = when {
+                                            liveState.signalStrengthTier.contains("A+") -> EmeraldBull
+                                            liveState.signalStrengthTier.contains("SPIKE") -> CyanPulse
+                                            liveState.signalStrengthTier == "STRONG" -> CyanPulse
+                                            else -> InkMuted
+                                        }
+                                        Text(
+                                            text = "TIER: ${liveState.signalStrengthTier}",
+                                            style = MonoTextStyles.microMetric.copy(fontWeight = FontWeight.Bold),
+                                            color = tierColor
+                                        )
+                                        Text(
+                                            text = "SCAN: ${liveState.activeScanIntervalMs}ms",
+                                            style = MonoTextStyles.microMetric.copy(fontWeight = FontWeight.Bold),
+                                            color = CyanPulse
+                                        )
+                                        Text(
+                                            text = if (settings.enableFastConsensus) "OCR 2F-FAST" else "OCR 3F-STD",
+                                            style = MonoTextStyles.microMetric,
+                                            color = InkSecondary
+                                        )
+                                    }
                                 }
                             }
 
@@ -590,7 +621,7 @@ fun ScannerScreen(
                                     )
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.ScreenShare,
+                                        imageVector = Icons.AutoMirrored.Rounded.ScreenShare,
                                         contentDescription = null,
                                         modifier = Modifier.size(20.dp)
                                     )

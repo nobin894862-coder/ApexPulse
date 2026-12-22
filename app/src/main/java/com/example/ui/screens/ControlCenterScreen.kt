@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import com.example.domain.ControlPreset
 import com.example.domain.ControlRuleId
 import com.example.domain.LiveScannerState
+import com.example.domain.ScanSpeedMode
 import com.example.domain.ScannerSettings
 import com.example.strategy.model.Timeframe
 import com.example.ui.components.ObsidianCard
@@ -65,6 +66,7 @@ fun ControlCenterScreen(
     settings: ScannerSettings,
     liveState: LiveScannerState,
     onSelectAnalysisTimeframe: (Timeframe) -> Unit,
+    onSelectScanSpeedMode: (ScanSpeedMode) -> Unit,
     onToggleObs120s: (Boolean) -> Unit,
     onToggleRule: (ControlRuleId, Boolean) -> Unit,
     onApplyPreset: (ControlPreset) -> Unit
@@ -338,6 +340,81 @@ fun ControlCenterScreen(
                 }
             }
 
+            // Adaptive Scan Cadence Card (Turbo 350ms / Fast 500ms / Standard 1s)
+            item {
+                ObsidianCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = tr("স্ক্যান স্পিড (Scan Speed)", "Adaptive Scan Speed"),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "${settings.scanSpeedMode.intervalMs}ms",
+                                style = MonoTextStyles.microMetric.copy(fontWeight = FontWeight.Bold),
+                                color = CyanPulse
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ScanSpeedMode.entries.forEach { mode ->
+                                val selected = settings.scanSpeedMode == mode
+                                val tint = when (mode) {
+                                    ScanSpeedMode.TURBO_350MS -> EmeraldBull
+                                    ScanSpeedMode.FAST_500MS -> CyanPulse
+                                    ScanSpeedMode.STANDARD_1000MS -> AmberWarn
+                                }
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { onSelectScanSpeedMode(mode) },
+                                    label = {
+                                        Text(
+                                            text = tr(mode.labelBn, mode.labelEn),
+                                            style = MonoTextStyles.microMetric.copy(fontWeight = FontWeight.Bold),
+                                            maxLines = 1
+                                        )
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("speed_chip_${mode.name.lowercase()}"),
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = tint.copy(alpha = 0.18f),
+                                        selectedLabelColor = tint,
+                                        containerColor = ObsidianSurfaceHigh,
+                                        labelColor = InkSecondary
+                                    ),
+                                    border = FilterChipDefaults.filterChipBorder(
+                                        enabled = true,
+                                        selected = selected,
+                                        borderColor = ObsidianOutline,
+                                        selectedBorderColor = tint
+                                    )
+                                )
+                            }
+                        }
+                        Text(
+                            text = tr(
+                                "টার্বো ৩৫০ms সবচেয়ে দ্রুত সিগন্যাল লক করে; স্ট্যান্ডার্ড ১s ব্যাটারি বাঁচায়।",
+                                "Turbo 350ms locks breakouts fastest; Standard 1s minimizes CPU & battery."
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = InkSecondary
+                        )
+                    }
+                }
+            }
+
             // One-Tap Quick Presets Card
             item {
                 ObsidianCard(modifier = Modifier.fillMaxWidth()) {
@@ -394,10 +471,10 @@ fun ControlCenterScreen(
                 }
             }
 
-            // Section Title for Serial 01..12 List
+            // Section Title for Serial 01..17 List
             item {
                 Text(
-                    text = tr("সব এনালাইসিস রুলস (সিরিয়াল ০১–১২)", "ALL ANALYSIS RULES (SERIAL 01–12)"),
+                    text = tr("সব এনালাইসিস রুলস (সিরিয়াল ০১–১৭)", "ALL ANALYSIS RULES (SERIAL 01–17)"),
                     style = MonoTextStyles.microMetric.copy(fontWeight = FontWeight.Bold),
                     color = InkSecondary,
                     modifier = Modifier.padding(top = 4.dp, start = 4.dp)
@@ -514,5 +591,10 @@ private fun isRuleEnabled(settings: ScannerSettings, rule: ControlRuleId): Boole
         ControlRuleId.SPREAD_GUARD -> settings.enableSpreadGuard
         ControlRuleId.LATENCY_GUARD -> settings.enableLatencyGuard
         ControlRuleId.LOSS_LIMIT_GUARD -> settings.enableLossLimitGuard
+        ControlRuleId.FAST_CONSENSUS_2FRAME -> settings.enableFastConsensus
+        ControlRuleId.CANDLE_OPEN_TIMING -> settings.enableCandleOpenTiming
+        ControlRuleId.A_PLUS_CONFLUENCE_80 -> settings.enableAPlusConfluence80
+        ControlRuleId.MTF_M5_ALIGNMENT -> settings.enableMtfM5Alignment
+        ControlRuleId.SPIKE_MOMENTUM_BOOST -> settings.enableSpikeMomentumBoost
     }
 }

@@ -96,6 +96,12 @@ class ApexPreferencesRepository(private val context: Context) {
         val ENABLE_SPREAD_GUARD = booleanPreferencesKey("ctrl_enable_spread_guard")
         val ENABLE_LATENCY_GUARD = booleanPreferencesKey("ctrl_enable_latency_guard")
         val ENABLE_LOSS_LIMIT_GUARD = booleanPreferencesKey("ctrl_enable_loss_limit_guard")
+        val SCAN_SPEED_MODE = stringPreferencesKey("ctrl_scan_speed_mode")
+        val ENABLE_FAST_CONSENSUS = booleanPreferencesKey("ctrl_enable_fast_consensus")
+        val ENABLE_CANDLE_OPEN_TIMING = booleanPreferencesKey("ctrl_enable_candle_open_timing")
+        val ENABLE_A_PLUS_CONFLUENCE_80 = booleanPreferencesKey("ctrl_enable_a_plus_confluence_80")
+        val ENABLE_MTF_M5_ALIGNMENT = booleanPreferencesKey("ctrl_enable_mtf_m5_alignment")
+        val ENABLE_SPIKE_MOMENTUM_BOOST = booleanPreferencesKey("ctrl_enable_spike_momentum_boost")
     }
 
     val settings: Flow<ScannerSettings> = context.apexPrefsDataStore.data.map { prefs ->
@@ -119,6 +125,9 @@ class ApexPreferencesRepository(private val context: Context) {
         val stakeModeName = prefs[Keys.STAKE_MODE] ?: StakeMode.PERCENTAGE.name
         val stakeMode = runCatching { StakeMode.valueOf(stakeModeName) }
             .getOrDefault(StakeMode.PERCENTAGE)
+        val scanSpeedName = prefs[Keys.SCAN_SPEED_MODE] ?: com.example.domain.ScanSpeedMode.FAST_500MS.name
+        val scanSpeedMode = runCatching { com.example.domain.ScanSpeedMode.valueOf(scanSpeedName) }
+            .getOrDefault(com.example.domain.ScanSpeedMode.FAST_500MS)
 
         ScannerSettings(
             minPayoutPercent = prefs[Keys.MIN_PAYOUT] ?: 85,
@@ -150,6 +159,12 @@ class ApexPreferencesRepository(private val context: Context) {
             enableSpreadGuard = prefs[Keys.ENABLE_SPREAD_GUARD] ?: false,
             enableLatencyGuard = prefs[Keys.ENABLE_LATENCY_GUARD] ?: true,
             enableLossLimitGuard = prefs[Keys.ENABLE_LOSS_LIMIT_GUARD] ?: true,
+            scanSpeedMode = scanSpeedMode,
+            enableFastConsensus = prefs[Keys.ENABLE_FAST_CONSENSUS] ?: true,
+            enableCandleOpenTiming = prefs[Keys.ENABLE_CANDLE_OPEN_TIMING] ?: false,
+            enableAPlusConfluence80 = prefs[Keys.ENABLE_A_PLUS_CONFLUENCE_80] ?: false,
+            enableMtfM5Alignment = prefs[Keys.ENABLE_MTF_M5_ALIGNMENT] ?: false,
+            enableSpikeMomentumBoost = prefs[Keys.ENABLE_SPIKE_MOMENTUM_BOOST] ?: true,
             isNewsBlackoutActive = prefs[Keys.NEWS_BLACKOUT] ?: false,
             allowedUtcStartHour = (prefs[Keys.UTC_START_HOUR] ?: 0).coerceIn(0, 23),
             allowedUtcEndHour = (prefs[Keys.UTC_END_HOUR] ?: 23).coerceIn(0, 23),
@@ -205,6 +220,10 @@ class ApexPreferencesRepository(private val context: Context) {
         context.apexPrefsDataStore.edit { it[Keys.OBS_120S_ENABLED] = enabled }
     }
 
+    suspend fun updateScanSpeedMode(mode: com.example.domain.ScanSpeedMode) {
+        context.apexPrefsDataStore.edit { it[Keys.SCAN_SPEED_MODE] = mode.name }
+    }
+
     suspend fun updateControlRule(rule: com.example.domain.ControlRuleId, enabled: Boolean) {
         context.apexPrefsDataStore.edit { prefs ->
             when (rule) {
@@ -220,6 +239,11 @@ class ApexPreferencesRepository(private val context: Context) {
                 com.example.domain.ControlRuleId.SPREAD_GUARD -> prefs[Keys.ENABLE_SPREAD_GUARD] = enabled
                 com.example.domain.ControlRuleId.LATENCY_GUARD -> prefs[Keys.ENABLE_LATENCY_GUARD] = enabled
                 com.example.domain.ControlRuleId.LOSS_LIMIT_GUARD -> prefs[Keys.ENABLE_LOSS_LIMIT_GUARD] = enabled
+                com.example.domain.ControlRuleId.FAST_CONSENSUS_2FRAME -> prefs[Keys.ENABLE_FAST_CONSENSUS] = enabled
+                com.example.domain.ControlRuleId.CANDLE_OPEN_TIMING -> prefs[Keys.ENABLE_CANDLE_OPEN_TIMING] = enabled
+                com.example.domain.ControlRuleId.A_PLUS_CONFLUENCE_80 -> prefs[Keys.ENABLE_A_PLUS_CONFLUENCE_80] = enabled
+                com.example.domain.ControlRuleId.MTF_M5_ALIGNMENT -> prefs[Keys.ENABLE_MTF_M5_ALIGNMENT] = enabled
+                com.example.domain.ControlRuleId.SPIKE_MOMENTUM_BOOST -> prefs[Keys.ENABLE_SPIKE_MOMENTUM_BOOST] = enabled
             }
         }
     }
@@ -241,6 +265,12 @@ class ApexPreferencesRepository(private val context: Context) {
                     prefs[Keys.ENABLE_SPREAD_GUARD] = false
                     prefs[Keys.ENABLE_LATENCY_GUARD] = false
                     prefs[Keys.ENABLE_LOSS_LIMIT_GUARD] = true
+                    prefs[Keys.SCAN_SPEED_MODE] = com.example.domain.ScanSpeedMode.TURBO_350MS.name
+                    prefs[Keys.ENABLE_FAST_CONSENSUS] = true
+                    prefs[Keys.ENABLE_CANDLE_OPEN_TIMING] = false
+                    prefs[Keys.ENABLE_A_PLUS_CONFLUENCE_80] = false
+                    prefs[Keys.ENABLE_MTF_M5_ALIGNMENT] = false
+                    prefs[Keys.ENABLE_SPIKE_MOMENTUM_BOOST] = true
                 }
                 com.example.domain.ControlPreset.BALANCED -> {
                     prefs[Keys.ENABLE_CONFLUENCE_SIGNALS] = true
@@ -254,6 +284,12 @@ class ApexPreferencesRepository(private val context: Context) {
                     prefs[Keys.ENABLE_SPREAD_GUARD] = false
                     prefs[Keys.ENABLE_LATENCY_GUARD] = true
                     prefs[Keys.ENABLE_LOSS_LIMIT_GUARD] = true
+                    prefs[Keys.SCAN_SPEED_MODE] = com.example.domain.ScanSpeedMode.FAST_500MS.name
+                    prefs[Keys.ENABLE_FAST_CONSENSUS] = true
+                    prefs[Keys.ENABLE_CANDLE_OPEN_TIMING] = true
+                    prefs[Keys.ENABLE_A_PLUS_CONFLUENCE_80] = false
+                    prefs[Keys.ENABLE_MTF_M5_ALIGNMENT] = true
+                    prefs[Keys.ENABLE_SPIKE_MOMENTUM_BOOST] = true
                 }
                 com.example.domain.ControlPreset.STRICT_PRO -> {
                     prefs[Keys.ENABLE_CONFLUENCE_SIGNALS] = true
@@ -267,6 +303,12 @@ class ApexPreferencesRepository(private val context: Context) {
                     prefs[Keys.ENABLE_SPREAD_GUARD] = true
                     prefs[Keys.ENABLE_LATENCY_GUARD] = true
                     prefs[Keys.ENABLE_LOSS_LIMIT_GUARD] = true
+                    prefs[Keys.SCAN_SPEED_MODE] = com.example.domain.ScanSpeedMode.FAST_500MS.name
+                    prefs[Keys.ENABLE_FAST_CONSENSUS] = false
+                    prefs[Keys.ENABLE_CANDLE_OPEN_TIMING] = true
+                    prefs[Keys.ENABLE_A_PLUS_CONFLUENCE_80] = true
+                    prefs[Keys.ENABLE_MTF_M5_ALIGNMENT] = true
+                    prefs[Keys.ENABLE_SPIKE_MOMENTUM_BOOST] = true
                 }
             }
         }

@@ -52,6 +52,7 @@ import com.example.engine.PriceSanityParser
 import com.example.engine.QuotexAnchorDetector
 import com.example.engine.ScreenCoordinateMapper
 import com.example.engine.SignalEngine
+import com.example.engine.SignalStrengthEvaluator
 import com.example.engine.TemporalConsensusVoter
 import com.example.execution.guard.ExecutionGuard
 import com.example.storage.backup.BackupManager
@@ -91,8 +92,6 @@ class ApexScannerService : Service() {
 
         const val EXTRA_RESULT_CODE = "extra_result_code"
         const val EXTRA_RESULT_DATA = "extra_result_data"
-
-        private const val SCAN_INTERVAL_MS = 1000L
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -249,6 +248,7 @@ class ApexScannerService : Service() {
         settingsJob = serviceScope.launch {
             prefsRepo.settings.collect { settings ->
                 latestSettings = settings
+                consensusVoter.setFastMode(settings.enableFastConsensus)
                 if (!settings.obs120sEnabled) {
                     observationStateMachine.reset()
                 }
@@ -263,7 +263,8 @@ class ApexScannerService : Service() {
                         pair = MarketModeResolver.normalizePairLabel(it.pair, settings.marketMode),
                         newsBlackoutBypassedForOtc = settings.isNewsBlackoutActive &&
                             MarketModeResolver.shouldBypassNewsBlackout(settings.marketMode, effectiveOtc),
-                        obsEnabled = settings.obs120sEnabled
+                        obsEnabled = settings.obs120sEnabled,
+                        activeScanIntervalMs = settings.scanSpeedMode.intervalMs
                     )
                 }
             }
@@ -724,7 +725,7 @@ class ApexScannerService : Service() {
                     autoScorePendingTrades(currentState.pair, currentState.lastValidPrice, currentState.lastLatencyMs)
                 }
 
-                delay(SCAN_INTERVAL_MS)
+                delay(latestSettings.scanSpeedMode.intervalMs.coerceIn(300L, 1500L))
             }
         }
         startTtlWatcher()
@@ -807,6 +808,7 @@ class ApexScannerService : Service() {
     private suspend fun processFrame(fullFrame: Bitmap, captureStartMs: Long) {
         val isLandscape = ScreenCoordinateMapper.isLandscape(fullFrame.width, fullFrame.height)
         val settings = latestSettings
+        consensusVoter.setFastMode(settings.enableFastConsensus)
         val crops = if (isLandscape) settings.landscapeCrops else settings.portraitCrops
         val prevState = ScannerSessionHub.state.value
 
@@ -1122,8 +1124,21 @@ class ApexScannerService : Service() {
             (settings.enableLossLimitGuard && eval.riskStatus == com.example.domain.RiskStatus.BLOCK_LOSS_LIMIT)
         val isMenuOrPaused = ScannerSessionHub.state.value.isMenuExpanded || ScannerSessionHub.state.value.isPaused
 
+        // Feature C: Session Volatility & Tick Speed Heatmap (computed before signal strength evaluation)
+        val atrRatio = if (validPrice != null && validPrice > 0.0 && mod2?.indicators != null) {
+            mod2.indicators.atr14 / validPrice
+        } else null
+        val sessionSnap = sessionHeatmapTracker.snapshot(
+            nowWallMs = nowWallMs,
+            marketRegime = mod2?.regime?.name ?: prevState.marketRegime,
+            atrRatio = atrRatio,
+            isServiceRunning = true
+        )
+
         // Strictly feed live OCR frames into 120s Observation State Machine when OBS_120S is ON
         val closedM1Candles = candleAggregator.getClosedCandles(Timeframe.M1)
+        val closedM5Candles = candleAggregator.getClosedCandles(Timeframe.M5)
+        val liveM5Bias = SignalStrengthEvaluator.resolveLiveM5Bias(closedM5Candles, prevState.m5Bias)
         val isSrTap = validPrice != null && eval.supportLevel != null && eval.resistanceLevel != null && run {
             val span = (eval.resistanceLevel - eval.supportLevel).coerceAtLeast(validPrice * 0.00005)
             val distS = kotlin.math.abs(validPrice - eval.supportLevel) / span
@@ -1158,22 +1173,26 @@ class ApexScannerService : Service() {
         val finalHasEntry: Boolean
         val finalReason: String
         val expiresAtWallMs: Long
+        val strengthTier: String
         if (settings.obs120sEnabled) {
             if (eval.signal == SignalType.STALE) {
                 finalSignal = SignalType.STALE
                 finalHasEntry = false
                 finalReason = eval.reason
                 expiresAtWallMs = 0L
+                strengthTier = "--"
             } else if (riskBlocked && obsOutput.hasEntryCall) {
                 finalSignal = SignalType.WAIT
                 finalHasEntry = false
                 finalReason = "RISK_BLOCKED: ${eval.reason}"
                 expiresAtWallMs = 0L
+                strengthTier = "--"
             } else {
                 finalSignal = obsOutput.signal
                 finalHasEntry = obsOutput.hasEntryCall
                 finalReason = obsOutput.statusSummary
                 expiresAtWallMs = obsOutput.expiresAtWallMs
+                strengthTier = if (obsOutput.hasEntryCall) "OBS_120S" else "--"
             }
 
             if (finalHasEntry && settings.alertsEnabled && settings.alertOnSignals) {
@@ -1189,43 +1208,61 @@ class ApexScannerService : Service() {
             finalHasEntry = false
             finalReason = eval.reason
             expiresAtWallMs = 0L
+            strengthTier = "--"
         } else if (mod2?.filterDecision is FilterDecision.Rejected) {
             val rej = mod2.filterDecision
             finalSignal = SignalType.WAIT
             finalHasEntry = false
             finalReason = "${rej.code}: ${rej.reason}"
             expiresAtWallMs = 0L
+            strengthTier = "--"
             if (settings.alertsEnabled && settings.alertOnFilterBlock) {
                 alertDispatcher.sendFilterWarningAlert(rej.code, rej.reason)
             }
         } else {
             alertDispatcher.recordFilterStatePassed()
             val primaryActionable = eval.signal == SignalType.UP || eval.signal == SignalType.DOWN
-            val confluenceActionable = !primaryActionable &&
-                !isMenuOrPaused &&
-                !riskBlocked &&
-                settings.enableConfluenceSignals &&
-                validPrice != null &&
-                confluence.scorePercent >= 60 &&
-                (confluence.bias == SignalType.UP || confluence.bias == SignalType.DOWN) &&
-                (!settings.enableHtfBiasBlock ||
-                    (prevState.htfBias != oppositeSignal(confluence.bias) && prevState.m5Bias != oppositeSignal(confluence.bias)))
+            val strengthOutcome = SignalStrengthEvaluator.evaluate(
+                settings = settings,
+                primarySignal = eval.signal,
+                primaryHasEntry = primaryActionable && eval.hasEntryCall && mod2?.strategySignal != null,
+                primaryReason = eval.reason,
+                primaryExpiresAtWallMs = if (primaryActionable && eval.hasEntryCall) mod2?.strategySignal?.expiresAtWallMs ?: 0L else 0L,
+                confluence = confluence,
+                activeTimeframe = activeTimeframe,
+                candleSecondsRemaining = parsedTimer,
+                ticksPerMinute = sessionSnap.ticksPerMinute,
+                candleColor = candleMetrics.color,
+                candleBodyRatio = candleMetrics.bodyRatio,
+                closedM5Candles = closedM5Candles,
+                htfBias = prevState.htfBias,
+                m5BiasFallback = prevState.m5Bias,
+                validPriceAvailable = validPrice != null,
+                isMenuOrPaused = isMenuOrPaused,
+                riskBlocked = riskBlocked,
+                nowWallMs = nowWallMs
+            )
 
-            if (primaryActionable) {
-                finalSignal = eval.signal
-                finalHasEntry = eval.hasEntryCall && mod2?.strategySignal != null
-                finalReason = eval.reason
-                expiresAtWallMs = if (finalHasEntry) mod2?.strategySignal?.expiresAtWallMs ?: 0L else 0L
-            } else if (confluenceActionable) {
-                finalSignal = confluence.bias
-                finalHasEntry = true
-                finalReason = "কনফ্লুয়েন্স এন্ট্রি (${confluence.scorePercent}% • ${activeTimeframe.displayLabel}) — ${confluence.bias.asciiLabel}"
-                expiresAtWallMs = nowWallMs + activeTimeframe.signalTtlMs
-            } else {
-                finalSignal = eval.signal
-                finalHasEntry = false
-                finalReason = eval.reason
-                expiresAtWallMs = 0L
+            finalSignal = strengthOutcome.signal
+            finalHasEntry = strengthOutcome.hasEntryCall
+            finalReason = strengthOutcome.reason
+            expiresAtWallMs = strengthOutcome.expiresAtWallMs
+            strengthTier = strengthOutcome.strengthTier
+
+            val blockCode = strengthOutcome.blockCode
+            if (blockCode != null && (blockCode != lastAuditCode || nowWallMs - lastAuditAtMs >= 15_000L)) {
+                lastAuditCode = blockCode
+                lastAuditAtMs = nowWallMs
+                filterAuditWriter.tryEnqueue(
+                    FilterAuditLogEntity(
+                        timestampMs = nowWallMs,
+                        symbol = pairName,
+                        code = blockCode,
+                        reason = strengthOutcome.reason,
+                        timeframe = activeTimeframe.label,
+                        inferenceMs = mod2?.inferenceDurationMs ?: 0.0
+                    )
+                )
             }
 
             if (finalHasEntry && settings.alertsEnabled && settings.alertOnSignals) {
@@ -1244,17 +1281,6 @@ class ApexScannerService : Service() {
             alertDispatcher.sendKillSwitchAlert(eval.reason)
         }
 
-        // Feature C: Session Volatility & Tick Speed Heatmap
-        val atrRatio = if (validPrice != null && validPrice > 0.0 && mod2?.indicators != null) {
-            mod2.indicators.atr14 / validPrice
-        } else null
-        val sessionSnap = sessionHeatmapTracker.snapshot(
-            nowWallMs = nowWallMs,
-            marketRegime = mod2?.regime?.name ?: prevState.marketRegime,
-            atrRatio = atrRatio,
-            isServiceRunning = true
-        )
-
         if (finalHasEntry && settings.webhookEnabled) {
             serviceScope.launch(Dispatchers.IO) {
                 WebhookAlertDispatcher.dispatchSignalIfAllowed(
@@ -1268,14 +1294,17 @@ class ApexScannerService : Service() {
             }
         }
 
-        // Update top-down bias memory when scanning HTF or 5m stages
+        // Update top-down bias memory when scanning HTF, 5m stages, or live closed M5 candles
         val newHtfBias = if (settings.activeWorkflowStage == WorkflowStage.HTF_15M_1H &&
             (finalSignal == SignalType.UP || finalSignal == SignalType.DOWN)
         ) finalSignal else prevState.htfBias
 
-        val newM5Bias = if (settings.activeWorkflowStage == WorkflowStage.M5 &&
-            (finalSignal == SignalType.UP || finalSignal == SignalType.DOWN)
-        ) finalSignal else prevState.m5Bias
+        val newM5Bias = when {
+            settings.activeWorkflowStage == WorkflowStage.M5 &&
+                (finalSignal == SignalType.UP || finalSignal == SignalType.DOWN) -> finalSignal
+            closedM5Candles.size >= 2 -> liveM5Bias
+            else -> prevState.m5Bias
+        }
 
         ScannerSessionHub.update {
             it.copy(
@@ -1352,7 +1381,9 @@ class ApexScannerService : Service() {
                 obsP0 = obsOutput.p0,
                 obsP60 = obsOutput.p60,
                 obsP120 = obsOutput.p120,
-                obsFailureReason = obsOutput.failureReason
+                obsFailureReason = obsOutput.failureReason,
+                signalStrengthTier = strengthTier,
+                activeScanIntervalMs = settings.scanSpeedMode.intervalMs
             )
         }
 
@@ -1642,10 +1673,4 @@ class ApexScannerService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
-
-    private fun oppositeSignal(signal: SignalType): SignalType = when (signal) {
-        SignalType.UP -> SignalType.DOWN
-        SignalType.DOWN -> SignalType.UP
-        else -> SignalType.WAIT
-    }
 }
